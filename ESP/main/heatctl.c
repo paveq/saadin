@@ -400,17 +400,24 @@ static uint32_t keep_age(const heatctl_t *s, uint32_t now)
     return a < s->keep_age ? UINT32_MAX : a;
 }
 
+// Whether the kept block is too old to resume from by now
+static int keep_old(const heatctl_t *s, uint32_t now)
+{
+    return keep_age(s, now) > (s->keep_stop ? HEATCTL_STOP_AGE : HEATCTL_KEEP_AGE);
+}
+
 void heatctl_resume(heatctl_t *s, const heatctl_keep_t *k, uint32_t clock, uint32_t now)
 {
     s->kept = *k;
     s->keep_pending = 1;
+    s->keep_stop = 0;
     s->keep_age = clock >= k->at ? clock - k->at : UINT32_MAX; // A clock gone back has restarted
     s->keep_at = now;
 }
 
 void heatctl_keep(const heatctl_t *s, const heatctl_params_t *p, heatctl_keep_t *k, uint32_t clock)
 {
-    if (s->keep_pending) // Still to be tried: leave it, over another restart too
+    if (s->keep_pending && !s->keep_stop) // Still to be tried: leave it, over another restart too
         return;
     memset(k, 0, sizeof(*k)); // Nothing kept
     if (!(s->state == HEATCTL_DEMAND && s->level >= 0 && s->level < p->table.n) && s->state != HEATCTL_COLD &&
@@ -445,7 +452,7 @@ static const char *keep_check(const heatctl_t *s, const heatctl_params_t *p, uin
         return "other version";
     if (k->crc != keep_crc(k))
         return "bad checksum";
-    if (keep_age(s, now) > HEATCTL_KEEP_AGE)
+    if (keep_old(s, now))
         return "too old";
     if (!isfinite(k->integral) || !isfinite(k->scale) || !isfinite(k->deficit) || !isfinite(k->debt) ||
         !isfinite(k->setpoint) || (k->state == HEATCTL_COLD && !isfinite(k->cold_room)))
@@ -483,6 +490,7 @@ static const char *keep_check(const heatctl_t *s, const heatctl_params_t *p, uin
 static void keep_resume(heatctl_t *s, heatctl_out_t *out, uint32_t now, int level)
 {
     const heatctl_keep_t *k = &s->kept;
+    const char *after = s->keep_stop ? "short stop" : "restart";
     s->scale = k->scale;
     if (k->state == HEATCTL_DEMAND) {
         enter(s, out, now, HEATCTL_DEMAND, HEATCTL_SUB_NONE);
@@ -491,19 +499,19 @@ static void keep_resume(heatctl_t *s, heatctl_out_t *out, uint32_t now, int leve
         s->debt = k->debt;
         s->level = level;
         s->level_at = now;
-        reason(out, "resumed after restart, demand %u%s, integral %.0f W", k->demand, k->quiet ? " QO" : "",
+        reason(out, "resumed after %s, demand %u%s, integral %.0f W", after, k->demand, k->quiet ? " QO" : "",
                k->integral);
     } else if (k->state == HEATCTL_COLD) {
         enter(s, out, now, HEATCTL_COLD, HEATCTL_SUB_NONE);
         s->cold_room = k->cold_room;
         s->setpoint = k->setpoint;
         s->setpoint_at = now;
-        reason(out, "resumed after restart, setpoint %.1f, average room %.2f", k->setpoint, k->cold_room);
+        reason(out, "resumed after %s, setpoint %.1f, average room %.2f", after, k->setpoint, k->cold_room);
     } else {
         enter(s, out, now, HEATCTL_IDLE, k->rest ? HEATCTL_SUB_REST : HEATCTL_SUB_NONE);
         s->integral = k->integral; // To carry on with when heating comes on again
         s->resume = k->rest;
-        reason(out, "resumed after restart%s", k->rest ? ", rest after defrost loop" : "");
+        reason(out, "resumed after %s%s", after, k->rest ? ", rest after defrost loop" : "");
     }
     s->resumed = 1;
 }
@@ -589,20 +597,28 @@ heatctl_out_t heatctl_step(heatctl_t *s, const heatctl_params_t *p, const heatct
     out.fan = HEATCTL_FAN_LEAVE;
 
     if (!in->enabled || !in->power || !in->heat) {
-        // Not tried while the unit's state is not known yet after a boot, but switched off, or too old by now, it is
-        // not resumed, and is written over from now on
-        if (!in->enabled || keep_age(s, now) > HEATCTL_KEEP_AGE)
-            s->keep_pending = 0;
         if (s->state != HEATCTL_OFF) {
+            // The state is kept as over a restart, to resume if the unit is back on in heat within HEATCTL_STOP_AGE
+            // (e.g. off to clean it)
+            heatctl_keep_t k = {0};
+            heatctl_keep(s, p, &k, 0);
+            s->kept = k;
+            s->keep_pending = s->keep_stop = 1;
+            s->keep_age = 0;
+            s->keep_at = now;
             enter(s, &out, now, HEATCTL_OFF, HEATCTL_SUB_NONE);
             reason(&out, "%s", !in->enabled ? "disabled" : !in->power ? "unit off" : "unit not heating");
         }
+        // Not tried while the unit is off or out of heat, or its state not known yet after a boot, but switched off,
+        // or too old by now, it is not resumed, and is written over from now on
+        if (!in->enabled || keep_old(s, now))
+            s->keep_pending = 0;
         out.state = HEATCTL_OFF;
         out.integral = s->integral;
         return out;
     }
 
-    if (s->state == HEATCTL_OFF) { // Fresh start, or the first after a boot resumes the state kept over the restart
+    if (s->state == HEATCTL_OFF) { // Fresh start, or resumes the state kept over a restart or a short stop
         s->sub = HEATCTL_SUB_NONE;
         s->armed = (!isnan(in->liquid) && in->liquid >= p->defrost_exit);
         s->defrosts = 0;

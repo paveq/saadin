@@ -19,6 +19,7 @@
 #define HEATCTL_KEEP_MAGIC 0x5361644bu // heatctl_keep_t.magic, "SadK"
 #define HEATCTL_KEEP_VERSION 2   // heatctl_keep_t: bump whenever a field is added, removed, moved or changes meaning
 #define HEATCTL_KEEP_AGE 1800    // A kept block older than this (s) is not resumed
+#define HEATCTL_STOP_AGE 900     // Nor is the state kept when the unit went off or out of heat, after this long (s)
 #define HEATCTL_RESUMED_SHOW 600 // out.resumed is set for this long after a resume (s)
 
 typedef struct {    // A demand level, one entry of demand.table
@@ -134,7 +135,7 @@ typedef struct {
     float room;         // Smoothed room temperature, NAN if none
     float outdoor;      // Smoothed outdoor temperature, NAN if unknown
     uint8_t changed;    // State or sub-state changed in this step
-    uint8_t resumed;    // Resumed from the state kept over a restart, within HEATCTL_RESUMED_SHOW, still in that state
+    uint8_t resumed;    // Resumed from the kept state, within HEATCTL_RESUMED_SHOW, still in that state
     uint8_t resend_fan; // Defrost just ended, resend the fan
     char reason[100];   // Why it changed
 } heatctl_out_t;
@@ -193,11 +194,13 @@ typedef struct {
     uint32_t fan_at;           // Time it was set
     uint8_t defrosts;          // Entries in defrost_at
     uint32_t defrost_at[HEATCTL_DEFROSTS_MAX];
-    heatctl_keep_t kept;  // Block kept over the restart, tried at the first start while keep_pending
+    heatctl_keep_t kept;  // Block kept over the restart, or since the unit went off or out of heat, tried at the
+                          // next start while keep_pending
     uint8_t keep_pending; // kept not tried yet, so the block is not written over
+    uint8_t keep_stop;    // kept is from the unit going off or out of heat, not from before a restart
     uint8_t resumed;      // In the state resumed into from kept
     uint32_t keep_age;    // Age of kept at keep_at (s)
-    uint32_t keep_at;     // Time of heatctl_resume
+    uint32_t keep_at;     // Time of heatctl_resume, or of the unit going off or out of heat
 } heatctl_t;
 
 // Parse a demand table "demand:watts,..." ("100q" is 100 with QO). Empty means def, the default (demand.table's

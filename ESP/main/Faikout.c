@@ -2193,7 +2193,7 @@ static esp_err_t web_control(httpd_req_t *req)
         "if(o.ctl_sub=='defrost')r+=' · ❄ defrost';"                                                        //
         "else if(o.ctl_sub=='hold')r+=' · after defrost';"                                                  //
         "else if(o.ctl_sub=='rest')r+=' · rest after defrost loop';"                                        //
-        "if(o.ctl_resumed)r+=' · resumed after restart';"                                                   //
+        "if(o.ctl_resumed)r+=' · resumed';"                                                                 //
         "return r;}"                                                                                        //
         "function c(){"                                                                                     //
         "ws=new WebSocket((location.protocol=='https:'?'wss:':'ws:')+'//'+window.location.host+'/status');" //

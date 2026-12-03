@@ -84,6 +84,12 @@ While the reading is lost, the controller keeps its outputs as they are. After `
 
 When the controller stops for any reason (`auto.e` off, unit off, or the mode changes from heat), it sets demand to 100%, quiet outdoor off, and the setpoint to `stop.temp` (22 °C). If someone changed the setpoint at the same moment, that setpoint is kept.
 
+### After a short stop
+
+You can switch the unit off for a few minutes, for example to clean its filters, without the controller starting over. When the unit is on in heat mode again within 15 minutes, the controller carries on where it was, as it does after a restart (below): target control at the same setpoint and room average, demand control at the same demand level, integral and heat deficit, and heating off stays off. Minimum times and holds start again. The reason for the change says `resumed after short stop`, and the status line on the web page says "resumed" for 10 minutes.
+
+This also covers a change to another mode and back to heat. After more than 15 minutes, or when heating control itself (`auto.e`) was switched off in between, the controller starts afresh. So does a restart of the device while the unit is off.
+
 ### Changes from elsewhere
 
 If the IR remote, Onecta or anything else changes the demand, setpoint, quiet outdoor or fan, the controller sets them back within a minute. Econo is kept off, because econo and demand use the same unit setting. To change these by hand, turn the controller off first.
@@ -101,7 +107,7 @@ The controller keeps what it has learnt over a restart of the device, so the roo
 
 Minimum times and holds start again, as if the controller had just changed to that state. A defrost in progress at the restart is not remembered.
 
-The log and the `info/<host>/heatctl` MQTT message show a resume as the reason for the change, for example `OFF -> DEMAND (resumed after restart, demand 70 QO, integral 1450 W)`. The status line on the web page says "resumed after restart" for 10 minutes.
+The log and the `info/<host>/heatctl` MQTT message show a resume as the reason for the change, for example `OFF -> DEMAND (resumed after restart, demand 70 QO, integral 1450 W)`. The status line on the web page says "resumed" for 10 minutes.
 
 The controller starts afresh, in demand control at `demand.start` (60%), when:
 

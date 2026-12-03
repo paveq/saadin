@@ -2,6 +2,14 @@
 
 Every user-visible change in Säädin since it was forked from upstream Faikout, newest first. As required by GPL-3.0 §5(a), this is the dated record of how Säädin differs from Faikout. [README.md](README.md#changes-from-faikout) has a summary.
 
+## 2026-12-03
+
+- The heating controller carries on where it was when the unit is switched off and back on within 15 minutes, for example to clean its filters. It used to start afresh: target control back at `cold.set` with the room average starting from the room as it was then, demand control back at `demand.start` (60%).
+  - Kept is what is kept over a restart of the device: in target control the setpoint and the room average, in demand control the demand level, the integral, the learnt heat per watt and the heat deficit, and heating off stays off. Minimum times and holds start again, so the next setpoint step in target control is `cold.dwell` after the unit came back on at the soonest.
+  - The same goes for a change to another mode and back to heat within 15 minutes.
+  - It starts afresh as before after more than 15 minutes, when heating control (`auto.e`) was switched off in between, when it had no room reading before the unit went off, or when the device restarted while the unit was off.
+  - The reason for the change says `resumed after short stop`. The web status line now says "resumed" for 10 minutes after either kind of resume (it said "resumed after restart").
+
 ## 2026-11-27
 
 - Target control keeps its setpoint within `cold.min`…`cold.max`, two new settings, 21.5 and 25 °C by default. It used to range over all of `t.min`…`t.max` (16…32 °C), which still apply. When the unit gives all it has and the room is still under the target, a higher setpoint heats no more, and the setpoint used to climb on to 32 °C and then take hours per degree to come back down once the weather eased, with the room over the target meanwhile.

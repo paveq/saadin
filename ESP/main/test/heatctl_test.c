@@ -1933,7 +1933,7 @@ static void test_keep_once(void)
     run(&x, 1);
     CHECK("once: resumed", x.out.resumed);
     x.in.heat = 0;
-    run(&x, 1);
+    run(&x, HEATCTL_STOP_AGE + 1);
     x.in.heat = 1;
     run(&x, 1);
     CHECK("once: the next start is fresh", fresh(&x));
@@ -1943,6 +1943,98 @@ static void test_keep_once(void)
     x.in.room = 21;
     run(&x, 1);
     CHECK("once: leaving NOSENSOR is fresh", x.out.state == HEATCTL_DEMAND && NEAR(x.out.integral, 1200));
+}
+
+// The unit off or out of heat for a short while (e.g. off to clean it): the controller carries on where it was
+static void test_stop(void)
+{
+    // COLD: the setpoint and the average room
+    sim_t x;
+    start(&x);
+    memset(&x.s, 0, sizeof(x.s));
+    x.in.outdoor = -20;
+    x.out = heatctl_step(&x.s, &x.p, &x.in, x.now);
+    run_until(&x, HEATCTL_COLD, -1, 4000);
+    x.in.room = 19;
+    run(&x, 4 * 3600);
+    heatctl_out_t o = x.out;
+    float avg = x.s.cold_room;
+    CHECK("stop cold: setpoint and average moved", o.state == HEATCTL_COLD && o.setpoint > 23.4f && avg > 19.4f);
+    x.in.power = 0;
+    run(&x, 1);
+    CHECK("stop cold: OFF", x.out.state == HEATCTL_OFF && x.out.changed);
+    run(&x, 600);
+    x.in.power = 1;
+    run(&x, 1);
+    CHECK("stop cold: COLD again", x.out.state == HEATCTL_COLD && x.out.changed && x.out.resumed);
+    CHECK("stop cold: setpoint and average kept", x.out.setpoint == o.setpoint && NEAR(x.out.integral, avg));
+    CHECK("stop cold: reason", strstr(x.out.reason, "resumed after short stop") && strstr(x.out.reason, "setpoint"));
+    run(&x, 180 * 60 - 1);
+    CHECK("stop cold: cold.dwell counts from the resume", x.out.setpoint == o.setpoint);
+    run(&x, 1);
+    CHECK("stop cold: then the setpoint steps", NEAR(x.out.setpoint, o.setpoint + 0.5));
+
+    // Out of heat the same, for up to HEATCTL_STOP_AGE
+    o = x.out;
+    x.in.heat = 0;
+    run(&x, HEATCTL_STOP_AGE);
+    x.in.heat = 1;
+    run(&x, 1);
+    CHECK("stop: resumed up to HEATCTL_STOP_AGE",
+          x.out.state == HEATCTL_COLD && x.out.resumed && x.out.setpoint == o.setpoint);
+    x.in.power = 0;
+    run(&x, HEATCTL_STOP_AGE + 1);
+    x.in.power = 1;
+    run(&x, 1);
+    CHECK("stop past HEATCTL_STOP_AGE: fresh start", x.out.state == HEATCTL_COLD && x.out.changed && !x.out.resumed &&
+                                                         NEAR(x.out.setpoint, 23) && NEAR(x.out.integral, 19) &&
+                                                         !strncmp(x.out.reason, "start", 5));
+
+    // DEMAND: the level, the integral, the scale, the heat deficit and the defrost debt
+    demand_moved(&x);
+    heatctl_t was = x.s;
+    o = x.out;
+    x.in.power = 0;
+    run(&x, 300);
+    x.in.power = 1;
+    run(&x, 1);
+    CHECK("stop demand: DEMAND again", x.out.state == HEATCTL_DEMAND && x.out.changed && x.out.resumed);
+    CHECK("stop demand: level kept", x.out.demand == o.demand && x.out.quiet == o.quiet);
+    CHECK("stop demand: integral kept", x.out.integral == was.integral);
+    CHECK("stop demand: scale, deficit and debt kept",
+          x.s.scale == was.scale && fabsf(x.s.deficit - was.deficit) < 1 && fabsf(x.s.debt - was.debt) < 1);
+    CHECK("stop demand: reason", strstr(x.out.reason, "resumed after short stop") && strstr(x.out.reason, "demand"));
+
+    // IDLE stays IDLE
+    start(&x);
+    x.in.room = 21.6;
+    run_until(&x, HEATCTL_IDLE, -1, 4000);
+    x.in.power = 0;
+    run(&x, 300);
+    x.in.power = 1;
+    run(&x, 1);
+    CHECK("stop idle: IDLE again", x.out.state == HEATCTL_IDLE && x.out.changed && x.out.resumed);
+
+    // The controller switched off meanwhile: a fresh start
+    demand_moved(&x);
+    x.in.power = 0;
+    run(&x, 60);
+    x.in.enabled = 0;
+    run(&x, 1);
+    x.in = inputs();
+    run(&x, 1);
+    CHECK("stop, then disabled: fresh start", x.out.state == HEATCTL_DEMAND && !x.out.resumed &&
+                                                  NEAR(x.out.integral, 1200) && !strcmp(x.out.reason, "start"));
+
+    // No room reading before the stop: a fresh start, as leaving NOSENSOR is
+    start(&x);
+    x.in.room = NAN;
+    run_until(&x, HEATCTL_NOSENSOR, -1, 4000);
+    x.in.power = 0;
+    run(&x, 60);
+    x.in = inputs();
+    run(&x, 1);
+    CHECK("stop in NOSENSOR: fresh start", fresh(&x) && !strcmp(x.out.reason, "start"));
 }
 
 int main(void)
@@ -2007,6 +2099,7 @@ int main(void)
     test_keep_off();
     test_keep_reject();
     test_keep_once();
+    test_stop();
     printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
