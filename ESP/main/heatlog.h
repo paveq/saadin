@@ -27,8 +27,8 @@ typedef struct {      // Inputs, about once a second, NAN if not known
     float deficit;    // Heat deficit (Wh), last
     float heattarget; // Heat target (W), mean; in COLD the setpoint the PI loop asks for (°C), last
     float scale;      // Heat taken per watt of the demand table (W per W), last
-    float kp;         // PI gain in use, last: W per °C, none in COLD
-    float ti;         // PI integral time in use (min), last
+    float kp;         // PI gain in use, last: W per °C; in COLD cold.kp, °C of setpoint per °C
+    float ti;         // PI integral time in use (min), last; in COLD cold.ti
     uint8_t state;    // heatctl_state_t, last
     uint8_t sub;      // heatctl_sub_t, last, but a defrost anywhere in the sample wins
     uint8_t fanset;   // Fan setting, last: 0 auto, 1-5, 6 quiet (as daikin.fan), HEATLOG_NONE8 if not known
@@ -55,7 +55,7 @@ typedef struct { // One sample, temperatures in 0.01 °C, HEATLOG_NONE if not kn
     int16_t deficit;    // Wh
     int16_t heattarget; // W, or 0.01 °C in COLD
     int16_t scale;      // 0.01 W per W
-    int16_t kp;         // W per °C
+    int16_t kp;         // W per °C, or 0.01 °C of setpoint per °C in COLD
     int16_t ti;         // min
     uint8_t state;
     uint8_t sub;

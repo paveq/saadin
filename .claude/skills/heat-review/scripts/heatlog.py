@@ -14,7 +14,7 @@ import time
 DEFAULT_TABLE = "40:270,50:340,60:400,70:465,75:500,80:530,85:570,90:605,95:640,100q:1510,100:2470"
 CENTI = ("room", "outdoor", "target", "effective", "setpoint", "smoothed", "liquid", "intake", "scale")
 ALIAS = {"deficit": ("owed",), "heattarget": ("give",)}  # Names used by firmware between PR 46's first and last push
-DEMAND, DEFROST, HOLD = 2, 1, 2  # state "demand", sub "defrost", sub "hold"
+DEMAND, COLD, DEFROST, HOLD = 2, 3, 1, 2  # state "demand", state "cold", sub "defrost", sub "hold"
 SHORT_CYCLE = 45  # A defrost within this many minutes of the last is a short cycle (a defrost loop when they repeat)
 
 
@@ -173,6 +173,12 @@ class Log(Series):
             for old in olds:
                 if new not in cols and old in cols:
                     cols[new] = cols[old]
+        state = cols.get("state") or [None] * len(ago)
+        for k, scale in (("kp", 100.0), ("ti", 1)):  # In target control cold.kp (in 1/100) and cold.ti: kept apart
+            if k in cols:
+                v = cols[k]
+                cols["cold" + k] = [x / scale if x is not None and state[i] == COLD else None for i, x in enumerate(v)]
+                cols[k] = [None if state[i] == COLD else x for i, x in enumerate(v)]
         super().__init__(name, [pulled - a for a in ago], interval, cols, parse_table(raw.get("table")),
                          raw.get("states") or ["off", "idle", "demand", "cold", "nosensor"],
                          raw.get("subs") or ["", "defrost", "hold", "rest"])

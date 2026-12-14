@@ -154,6 +154,141 @@ function log(n, f, table) {
     check('setpoint asked for in Fahrenheit', near(f.asked[1], 71.366, 1e-6));
 }
 
+// Target control's PI parts: kp in the kp column in 0.01, the proportional kp x (effective target - average room), the
+// integral the setpoint asked for less that
+{
+    const d = log(3, i =>
+        i == 0
+            ? { heatw: 1500, integral: 1200, kp: 900, ti: 90, effective: 2200 }
+            : { state: 'cold', kp: 200, ti: 540, effective: 2200, integral: 2250 - i * 100, heattarget: 2290 }
+    );
+    const m = G.prep(d, AT, 0);
+    check('cold proportional in degrees C', near(m.cprop[1], 1) && near(m.cprop[2], 3));
+    check(
+        'cold integral is the setpoint asked for less the proportional',
+        near(m.cint[1], 21.9) && near(m.cint[2], 19.9)
+    );
+    check('cold PI parts in target control only', m.cprop[0] == null && m.cint[0] == null);
+    const f = G.prep(d, AT, 1);
+    check('cold proportional in Fahrenheit is a difference', near(f.cprop[1], 1.8));
+    check('cold integral in Fahrenheit is a temperature', near(f.cint[1], 71.42));
+    check('cold parts add up to the setpoint asked for, in Fahrenheit', near(f.cint[2] + f.cprop[2], f.asked[2]));
+    const o = G.prep(
+        log(2, () => ({ state: 'cold', effective: 2200, integral: 2150, heattarget: 2290 })),
+        AT,
+        0
+    );
+    check('no cold PI parts in a log with no kp in target control', o.cint[0] == null && o.cprop[0] == null);
+    check('setpoint asked for still there with no kp', near(o.asked[0], 22.9));
+}
+
+// Target control: the unit's own room less its setpoint, and no heat request, which is a placeholder there
+{
+    const d = log(2, i =>
+        i ? { state: 'cold', intake: 2400, setpoint: 2150, heatw: 6000 } : { intake: 2300, setpoint: 3000, heatw: 1500 }
+    );
+    const m = G.prep(d, AT, 0);
+    check('unit room less setpoint in target control only', m.unitgap[0] == null && near(m.unitgap[1], 2.5));
+    check('unit room less setpoint in Fahrenheit is a difference', near(G.prep(d, AT, 1).unitgap[1], 4.5));
+    check('heat request in demand control only', m.heatw[0] == 1500 && m.heatw[1] == null);
+}
+
+// Marks at a change of kp or ti: each control's own, none where the control changes
+{
+    const m = G.prep(
+        log(8, i =>
+            i < 2
+                ? { kp: 900, ti: 90 }
+                : i < 6
+                  ? { state: 'cold', kp: i < 4 ? 200 : 150, ti: 540 }
+                  : { kp: 900, ti: 90 }
+        ),
+        AT,
+        0
+    );
+    check('kp in target control', m.tune(2) == 'kp 2 ℃/℃, ti 540 min' && m.tune(0) == 'kp 900 W/℃, ti 90 min');
+    check(
+        'one mark, where the target control kp changes',
+        m.marks.length == 1 && m.marks[0].t == m.t[3] && m.marks[0].s == 'kp 1.5 ℃/℃, ti 540 min'
+    );
+    check('a mark knows its control', m.marks[0].mode == 'cold');
+}
+
+// The range shown: which controls ran in it
+{
+    const m = G.prep(
+        log(4, i => ({ state: ['demand', 'idle', 'cold', 'cold'][i] })),
+        AT,
+        0
+    );
+    const a = G.modes(m, 0, 3),
+        b = G.modes(m, 1, 3),
+        c = G.modes(m, 0, 1);
+    check('modes in the range', a.demand && a.cold && !b.demand && b.cold && c.demand && !c.cold);
+}
+
+// Average room less target in target control, in bins, defrosts left out
+{
+    const errs = [-0.12, -0.04, 0.01, 0.04, 0.06, 0.14, 0.16, 0.5];
+    const m = G.prep(
+        log(12, i =>
+            i < 8
+                ? { state: 'cold', effective: 2200, integral: Math.round(2200 + errs[i] * 100) }
+                : i < 10
+                  ? { state: 'cold', sub: 'defrost', effective: 2200, integral: 1900 }
+                  : { effective: 2200, integral: 1000 }
+        ),
+        AT,
+        0
+    );
+    const h = G.offTarget(m, 0, 11, 0.1);
+    check('off target: target control out of a defrost only', h.n == 8);
+    check('off target: bins centred on whole tenths', h.bins.map(b => Math.round(b.x * 10)).join() == '-1,0,1,2,3,4,5');
+    check('off target: count in each bin', h.bins.map(b => b.n).join() == '1,3,2,1,0,0,1');
+    check('off target: median', near(h.median, 0.05, 1e-6));
+    check('off target: only the range asked for', G.offTarget(m, 0, 3, 0.1).n == 4);
+    check('off target: none', G.offTarget(m, 10, 11, 0.1).n == 0);
+    const f = G.offTarget(G.prep(m.d, AT, 1), 0, 11, 0.2);
+    check('off target in Fahrenheit is a difference', near(f.median, 0.09, 1e-6));
+}
+
+// Target control's integral by outdoor temperature: one point per hour, from means over the hour
+{
+    // Three whole hours: read 15 s before an hour starts, so that the last sample ends the third
+    const at = 277778 * 3600000 - 15000;
+    const m = G.prep(
+        log(720, i => {
+            const h = Math.floor(i / 240);
+            return h == 1 && i % 240 >= 100
+                ? { kp: 900, ti: 90 }
+                : {
+                      state: 'cold',
+                      kp: 200,
+                      ti: 540,
+                      effective: 2200,
+                      integral: 2200,
+                      heattarget: 2300 + h * 100 + (i % 2) * 20,
+                      outdoor: -100 * h - (i % 2) * 50
+                  };
+        }),
+        at,
+        0
+    );
+    const p = G.integralByOutdoor(m, 0, 719);
+    check('integral by outdoor: one point per hour with half an hour or more of target control', p.length == 2);
+    check(
+        'integral by outdoor: hourly means',
+        p.length == 2 && near(p[1].integral, 25.1, 1e-6) && near(p[1].outdoor, -2.25, 1e-6)
+    );
+    check('integral by outdoor: only the range asked for', G.integralByOutdoor(m, 0, 479).length == 1);
+    const o = G.prep(
+        log(300, () => ({ state: 'cold', outdoor: 0, effective: 2200, integral: 2200, heattarget: 2300 })),
+        at,
+        0
+    );
+    check('integral by outdoor: none without kp', G.integralByOutdoor(o, 0, 299).length == 0);
+}
+
 // Means: heat output over 2 hours, COP over 6 hours with the defrosts counted in
 {
     const m = G.prep(

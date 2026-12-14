@@ -106,6 +106,12 @@ var Graph = (function () {
                 return v == null ? null : F ? v * 0.018 + 32 : v / 100;
             });
         }
+        function td(a) {
+            // A difference of temperatures: no offset in Fahrenheit
+            return a.map(function (v) {
+                return v == null ? null : F ? v * 0.018 : v / 100;
+            });
+        }
         // Demand level: the demand.table entry in use, by its name there ("95", "100q", "100")
         var tab = (m.tab = {});
         m.levels = [];
@@ -163,9 +169,31 @@ var Graph = (function () {
         m.integral = d.integral.map(function (v, i) {
             return cold(i) ? null : v;
         });
+        m.heatw = d.heatw.map(function (v, i) {
+            return cold(i) ? null : v; // In target control a placeholder, the heat of the top level
+        });
         m.prop = d.heatw.map(function (v, i) {
             return v == null || m.integral[i] == null ? null : v - m.integral[i];
         });
+        // Target control's PI loop: the proportional is kp (in 0.01 there) times the effective target less the
+        // average room, the integral the setpoint asked for less that. None in a log with no kp in target control.
+        var cp = d.kp.map(function (v, i) {
+            var e = d.effective[i],
+                a = d.integral[i];
+            return !cold(i) || v == null || e == null || a == null ? null : (v / 100) * (e - a);
+        });
+        m.cprop = td(cp);
+        m.cint = tc(
+            d.heattarget.map(function (v, i) {
+                return v == null || cp[i] == null ? null : v - cp[i];
+            })
+        );
+        // The unit's own room less its setpoint, in target control: what the unit's thermostat acts on
+        m.unitgap = td(
+            d.intake.map(function (v, i) {
+                return !cold(i) || v == null || d.setpoint[i] == null ? null : v - d.setpoint[i];
+            })
+        );
         m.hm = runmean(d.heatout, null, 2 * per, per / 2);
         m.cop = d.heatout.map(function (v, i) {
             return v == null || d.power[i] == null || d.power[i] < 100 || sb(i) == 'defrost' ? null : v / d.power[i];
@@ -197,15 +225,20 @@ var Graph = (function () {
         m.tune = function (i) {
             var v = d.kp[i];
             if (v == null) return '';
-            return 'kp ' + v + ' W/℃' + (d.ti[i] ? ', ti ' + d.ti[i] + ' min' : ', no integral');
+            return (
+                'kp ' +
+                (cold(i) ? v / 100 + ' ℃/℃' : v + ' W/℃') + // In target control ℃ of setpoint per ℃, in 0.01
+                (d.ti[i] ? ', ti ' + d.ti[i] + ' min' : ', no integral')
+            );
         };
-        m.marks = []; // Changes of kp or ti in demand control
-        var last = '';
+        m.marks = []; // Changes of kp or ti, in demand control and in target control, each against its own
+        var last = {};
         for (i = 0; i < k; i++) {
-            var tu = m.tune(i);
+            var tu = m.tune(i),
+                mode = st(i);
             if (!tu) continue;
-            if (last && last != tu) m.marks.push({ t: m.t[i] - m.iv, s: tu });
-            last = tu;
+            if (last[mode] && last[mode] != tu) m.marks.push({ t: m.t[i] - m.iv, s: tu, mode: mode });
+            last[mode] = tu;
         }
         return m;
     }
@@ -240,6 +273,61 @@ var Graph = (function () {
                     hi: quantile(s, 0.9)
                 };
             });
+    }
+
+    function modes(m, i0, i1) {
+        // Whether demand control and target control ran in samples i0 to i1
+        var o = { demand: false, cold: false };
+        for (var i = i0; i <= i1; i++) if (m.st(i) in o) o[m.st(i)] = true;
+        return o;
+    }
+
+    function offTarget(m, i0, i1, bin) {
+        // The average room less the effective target in target control, out of a defrost, in samples i0 to i1: how
+        // many in each bin, centred on whole bins, and the median
+        var v = [],
+            by = {},
+            i;
+        for (i = i0; i <= i1; i++)
+            if (m.st(i) == 'cold' && m.sb(i) != 'defrost' && m.avg[i] != null && m.effective[i] != null)
+                v.push(m.avg[i] - m.effective[i]);
+        v.sort(function (a, b) {
+            return a - b;
+        });
+        v.forEach(function (e) {
+            var j = Math.round(e / bin);
+            by[j] = (by[j] || 0) + 1;
+        });
+        var bins = [];
+        if (v.length)
+            for (i = Math.round(v[0] / bin); i <= Math.round(v[v.length - 1] / bin); i++)
+                bins.push({ x: i * bin, n: by[i] || 0 });
+        return { n: v.length, bins: bins, median: v.length ? quantile(v, 0.5) : null };
+    }
+
+    function integralByOutdoor(m, i0, i1) {
+        // Target control's integral and the outdoor temperature, each the mean over an hour of the clock, for every
+        // hour in samples i0 to i1 with half an hour or more of both in target control
+        var out = [],
+            cur = null,
+            need = 1800 / m.d.interval;
+        function done() {
+            if (cur && cur.n >= need) out.push({ t: cur.h * 36e5, integral: cur.si / cur.n, outdoor: cur.so / cur.n });
+        }
+        for (var i = i0; i <= i1; i++) {
+            var h = Math.floor(m.t[i] / 36e5);
+            if (!cur || cur.h != h) {
+                done();
+                cur = { h: h, n: 0, si: 0, so: 0 };
+            }
+            if (m.st(i) == 'cold' && m.cint[i] != null && m.outdoor[i] != null) {
+                cur.n++;
+                cur.si += m.cint[i];
+                cur.so += m.outdoor[i];
+            }
+        }
+        done();
+        return out;
     }
 
     function defrostStarts(m, i0, i1) {
@@ -368,6 +456,9 @@ var Graph = (function () {
         merge: merge,
         prep: prep,
         levelPower: levelPower,
+        modes: modes,
+        offTarget: offTarget,
+        integralByOutdoor: integralByOutdoor,
         defrostStarts: defrostStarts,
         cycles: cycles,
         through: through,
@@ -576,9 +667,11 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                 'Drag to pan, ctrl+scroll or pinch to zoom, double-click for all that is loaded.',
                 'The last 12 hours are loaded at first. All, or a longer range, loads that much of the log.',
                 'Refresh adds the new samples at the chosen interval and keeps the range shown.',
-                'A dashed line marks a change of kp or ti.',
-                'In target control a PI loop on the average room asks for a setpoint, and the setpoint follows it in',
-                'steps of 0.5 ℃.',
+                'A dashed line marks a change of kp or ti, in demand control or in target control.',
+                'In target control a PI loop on the average room asks for a setpoint: kp times the effective target',
+                'less the average room, the proportional, plus the integral.',
+                'The setpoint the unit is given follows it in steps of 0.5 ℃, and the unit’s own thermostat then works',
+                'on its own room reading less that setpoint.',
                 'Heat request and its integral are watts of heat.',
                 'Heat target is the heat request and the making up, over some hours, for what defrosts cost.',
                 'Heat deficit is the heat target less the heat given so far: demand steps up to make it up.',
@@ -617,12 +710,44 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                                 S('Room', m.room, C.red),
                                 S('Target', m.target, C.blue, { step: 1 }),
                                 S('Effective target', m.effective, C.blue, { step: 1, dash: '5 4', w: 1.5 }),
-                                S('Average room', m.avg, C.violet),
-                                S('Setpoint asked for', m.asked, C.yellow, { dash: '5 4', w: 1.5 }),
-                                S('Setpoint', m.coldset, C.yellow, { step: 1 })
+                                S('Average room', m.avg, C.violet)
                             ]
                         },
                         { unit: 'Outdoor, ' + U, h: 96, dp: 1, one: 1, series: [S('Outdoor', m.outdoor, C.blue)] }
+                    ]
+                },
+                {
+                    title: 'Setpoint wanted and given',
+                    sub: 'Target control. The setpoint given follows the setpoint asked for in steps of 0.5 ℃.',
+                    strips: [
+                        {
+                            unit: 'Setpoint, ' + U,
+                            h: 200,
+                            dp: 2,
+                            marks: 'cold',
+                            series: [
+                                S('Setpoint asked for', m.asked, C.orange),
+                                S('Integral', m.cint, C.orange, { dash: '5 4', w: 1.5 }),
+                                S('Setpoint', m.coldset, C.ink, { step: 1, w: 1.5 })
+                            ]
+                        },
+                        {
+                            unit: 'Proportional, ' + U,
+                            h: 96,
+                            dp: 2,
+                            one: 1,
+                            zero: 1,
+                            wash: 1,
+                            series: [S('Proportional', m.cprop, C.muted)]
+                        },
+                        {
+                            unit: 'Unit room less setpoint, ' + U,
+                            h: 96,
+                            dp: 1,
+                            one: 1,
+                            zero: 1,
+                            series: [S('Unit room less setpoint', m.unitgap, C.orange)]
+                        }
                     ]
                 },
                 {
@@ -633,10 +758,10 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                             unit: 'W of heat',
                             h: 240,
                             dp: 0,
-                            marks: 1,
+                            marks: 'demand',
                             series: [
                                 S('Heat target', m.heattarget, C.violet),
-                                S('Heat request', d.heatw, C.orange),
+                                S('Heat request', m.heatw, C.orange),
                                 S('Integral', m.integral, C.orange, { dash: '5 4', w: 1.5 }),
                                 S('Demand level', m.levH, C.ink, { step: 1, w: 1.5 }),
                                 S('Heat output', d.heatout, C.aqua, { w: 1, alpha: 0.6 }),
@@ -1006,7 +1131,7 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                 .attr('font-size', 11)
                 .attr('fill', C.ink2)
                 .text(function (k) {
-                    return cfg.marks ? k.s : '';
+                    return cfg.marks == k.mode ? k.s : '';
                 });
         }
         function drawLane() {
@@ -1330,74 +1455,12 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
         }
         function summary() {
             an.selectAll('*').remove();
-            var svg = panel(
-                'Power at each demand level',
-                'Dot: median power drawn. Bar: 10th to 90th percentile. Black line: demand.table. ' +
-                    'Numbers: median / table.'
-            );
-            var lv = Graph.levelPower(M, I0, I1);
-            if (!lv.length) empty(svg, 'No steady demand level in this range');
-            else {
-                var x = d3
-                    .scaleBand()
-                    .domain(
-                        lv.map(function (r) {
-                            return r.key;
-                        })
-                    )
-                    .range([PL, PW - PR])
-                    .padding(0.25);
-                var y = d3
-                        .scaleLinear()
-                        .domain([
-                            0,
-                            d3.max(lv, function (r) {
-                                return Math.max(r.hi, r.table);
-                            }) * 1.15
-                        ])
-                        .nice(5)
-                        .range([PH - PB, PT]),
-                    tw = Math.min(46, x.bandwidth());
-                axes(
-                    svg,
-                    function (k) {
-                        return x(k) + x.bandwidth() / 2;
-                    },
-                    y,
-                    'Demand level',
-                    'W of electricity',
-                    x.domain()
-                );
-                lv.forEach(function (r) {
-                    var cx = x(r.key) + x.bandwidth() / 2;
-                    svg.append('line')
-                        .attr('x1', cx)
-                        .attr('x2', cx)
-                        .attr('y1', y(r.lo))
-                        .attr('y2', y(r.hi))
-                        .attr('stroke', RAMP[3])
-                        .attr('stroke-width', 4)
-                        .attr('stroke-linecap', 'round');
-                    svg.append('line')
-                        .attr('x1', cx - tw / 2)
-                        .attr('x2', cx + tw / 2)
-                        .attr('y1', y(r.table))
-                        .attr('y2', y(r.table))
-                        .attr('stroke', C.ink)
-                        .attr('stroke-width', 2);
-                    dot(svg, cx, y(r.median));
-                    svg.append('text')
-                        .attr('x', cx)
-                        .attr('y', y(Math.max(r.hi, r.table)) - 7)
-                        .attr('text-anchor', 'middle')
-                        .attr('font-size', 11)
-                        .attr('fill', C.ink)
-                        .text(Math.round(r.median) + ' / ' + r.table);
-                });
-            }
+            var md = Graph.modes(M, I0, I1); // The panels of a control only if it ran in the range
+            if (md.demand) levelPanel();
+            if (md.cold) coldPanels();
             var starts = Graph.defrostStarts(M, I0, I1),
                 pts = Graph.cycles(M, starts);
-            svg = panel(
+            var svg = panel(
                 'COP by outdoor temperature',
                 'Each dot is one defrost cycle, from one defrost to the next, the defrost counted in.'
             );
@@ -1499,6 +1562,160 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                                 ' min'
                         );
                 }
+            }
+        }
+        function levelPanel() {
+            var svg = panel(
+                'Power at each demand level',
+                'Dot: median power drawn. Bar: 10th to 90th percentile. Black line: demand.table. ' +
+                    'Numbers: median / table.'
+            );
+            var lv = Graph.levelPower(M, I0, I1);
+            if (!lv.length) empty(svg, 'No steady demand level in this range');
+            else {
+                var x = d3
+                    .scaleBand()
+                    .domain(
+                        lv.map(function (r) {
+                            return r.key;
+                        })
+                    )
+                    .range([PL, PW - PR])
+                    .padding(0.25);
+                var y = d3
+                        .scaleLinear()
+                        .domain([
+                            0,
+                            d3.max(lv, function (r) {
+                                return Math.max(r.hi, r.table);
+                            }) * 1.15
+                        ])
+                        .nice(5)
+                        .range([PH - PB, PT]),
+                    tw = Math.min(46, x.bandwidth());
+                axes(
+                    svg,
+                    function (k) {
+                        return x(k) + x.bandwidth() / 2;
+                    },
+                    y,
+                    'Demand level',
+                    'W of electricity',
+                    x.domain()
+                );
+                lv.forEach(function (r) {
+                    var cx = x(r.key) + x.bandwidth() / 2;
+                    svg.append('line')
+                        .attr('x1', cx)
+                        .attr('x2', cx)
+                        .attr('y1', y(r.lo))
+                        .attr('y2', y(r.hi))
+                        .attr('stroke', RAMP[3])
+                        .attr('stroke-width', 4)
+                        .attr('stroke-linecap', 'round');
+                    svg.append('line')
+                        .attr('x1', cx - tw / 2)
+                        .attr('x2', cx + tw / 2)
+                        .attr('y1', y(r.table))
+                        .attr('y2', y(r.table))
+                        .attr('stroke', C.ink)
+                        .attr('stroke-width', 2);
+                    dot(svg, cx, y(r.median));
+                    svg.append('text')
+                        .attr('x', cx)
+                        .attr('y', y(Math.max(r.hi, r.table)) - 7)
+                        .attr('text-anchor', 'middle')
+                        .attr('font-size', 11)
+                        .attr('fill', C.ink)
+                        .text(Math.round(r.median) + ' / ' + r.table);
+                });
+            }
+        }
+        function coldPanels() {
+            // Target control: how far off the target the average room was, and where the integral settled
+            var bin = F ? 0.2 : 0.1,
+                h = Graph.offTarget(M, I0, I1, bin),
+                svg = panel(
+                    'Average room less target',
+                    'Target control, defrosts left out: the share of the time in bins of ' + bin + ' ' + U +
+                        '. Black line: the median.'
+                );
+            if (!h.n) empty(svg, 'No average room in target control in this range');
+            else {
+                var b0 = h.bins[0].x,
+                    b1 = h.bins[h.bins.length - 1].x;
+                var x = d3
+                    .scaleLinear()
+                    .domain([Math.min(b0, 0) - bin, Math.max(b1, 0) + bin])
+                    .range([PL, PW - PR]);
+                var y = d3
+                    .scaleLinear()
+                    .domain([
+                        0,
+                        (d3.max(h.bins, function (b) {
+                            return b.n;
+                        }) *
+                            115) /
+                            h.n
+                    ])
+                    .nice(5)
+                    .range([PH - PB, PT]);
+                axes(svg, x, y, 'Average room less target, ' + U, '% of the time', x.ticks(5));
+                h.bins.forEach(function (b) {
+                    svg.append('rect')
+                        .attr('x', x(b.x - bin / 2) + 0.5)
+                        .attr('width', Math.max(1, x(bin) - x(0) - 1))
+                        .attr('y', y((b.n * 100) / h.n))
+                        .attr('height', y(0) - y((b.n * 100) / h.n))
+                        .attr('fill', RAMP[5]);
+                });
+                svg.append('line')
+                    .attr('x1', x(0))
+                    .attr('x2', x(0))
+                    .attr('y1', PT)
+                    .attr('y2', PH - PB)
+                    .attr('stroke', C.axis);
+                svg.append('line')
+                    .attr('x1', x(h.median))
+                    .attr('x2', x(h.median))
+                    .attr('y1', PT)
+                    .attr('y2', PH - PB)
+                    .attr('stroke', C.ink)
+                    .attr('stroke-width', 2);
+                svg.append('text')
+                    .attr('x', x(h.median) + 5)
+                    .attr('y', PT + 10)
+                    .attr('font-size', 11)
+                    .attr('fill', C.ink)
+                    .text('median ' + (h.median < 0 ? '−' : '+') + Math.abs(h.median).toFixed(2) + ' ' + U);
+            }
+            var pts = Graph.integralByOutdoor(M, I0, I1);
+            svg = panel(
+                'Integral by outdoor temperature',
+                'Target control: each dot is one hour, the means over it. Where the setpoint settles for the weather.'
+            );
+            if (!pts.length) empty(svg, 'No hour of target control with its integral in this range');
+            else {
+                var ex = d3.extent(pts, function (p) {
+                        return p.outdoor;
+                    }),
+                    ey = d3.extent(pts, function (p) {
+                        return p.integral;
+                    });
+                var x2 = d3
+                    .scaleLinear()
+                    .domain([ex[0] - 0.5, ex[1] + 0.5])
+                    .nice(5)
+                    .range([PL, PW - PR]);
+                var y2 = d3
+                    .scaleLinear()
+                    .domain([ey[0] - 0.3, ey[1] + 0.3])
+                    .nice(5)
+                    .range([PH - PB, PT]);
+                axes(svg, x2, y2, 'Outdoor, ' + U, 'Integral, ' + U, x2.ticks(5));
+                pts.forEach(function (p) {
+                    dot(svg, x2(p.outdoor), y2(p.integral));
+                });
             }
         }
 

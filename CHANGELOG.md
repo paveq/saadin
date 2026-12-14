@@ -4,6 +4,11 @@ Every user-visible change in Säädin since it was forked from upstream Faikout,
 
 ## 2026-12-14
 
+- The heating graph shows target control's PI loop in a new group, *Setpoint wanted and given*, shown when the log has target control in it: the setpoint asked for, its integral and the setpoint the unit was given, with the proportional part (`cold.kp` times the effective target less the average room) and the unit's own room reading less the setpoint in strips below. A change of `cold.kp` or `cold.ti` is marked as one of `pid.kp` or `pid.ti` is.
+  - The Room strip is back to the room: room, target, effective target and average room. The two setpoint lines moved to the new group.
+  - In target control the graph no longer draws the heat request, which is a placeholder there.
+  - *The range shown, summed up* has two new charts when the range has target control in it: *Average room less target*, the share of the time in bins of 0.1 °C, and *Integral by outdoor temperature*, one dot per hour. *Power at each demand level* is shown only when the range has demand control in it.
+  - The heat log has `cold.kp` (in 0.01) and `cold.ti` in its `kp` and `ti` columns while in target control. Logs from older firmware have neither there, and show no integral or proportional part for target control.
 - Target control moves the setpoint with a PI loop on the average room, in place of the band. A house answers a setpoint change only in small part at once and mostly over many hours, so the band rule kept stepping until the average was back in the band, by which time the setpoint was well past what the house needed, and then did the same the other way.
   - The setpoint asked for is `cold.kp` (2) °C for each °C the average room is under the target, plus an integral with an integral time of `cold.ti` (540 min, 0 for none). The setpoint follows it in steps of 0.5 °C, once it is more than 0.35 °C away, one step per `cold.dwell` at most however far away it is, never during a defrost and not up in the hold after one. It starts at `cold.set`, as before, and the integral with it.
   - While the setpoint is held at `cold.min` or `cold.max`, the integral does not run on past it, so the setpoint comes off the limit as soon as the room turns.
