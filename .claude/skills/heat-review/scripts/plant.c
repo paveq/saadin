@@ -31,7 +31,7 @@ static const char *envs(const char *n, const char *d)
 
 // The controller's settings or inputs changed: give every new field its value in main() below (a setting's default
 // is in settings.def, and sim.py's SETTING_ENV passes the device's own), then put the new sizes here
-_Static_assert(sizeof(heatctl_params_t) == 440 && sizeof(heatctl_in_t) == 20,
+_Static_assert(sizeof(heatctl_params_t) == 444 && sizeof(heatctl_in_t) == 20,
                "heatctl_params_t or heatctl_in_t changed: plant.c must follow, see the comment above this line");
 
 int main(int argc, char **argv)
@@ -65,7 +65,7 @@ int main(int argc, char **argv)
             q95 = unit.level[r].watts * hpt, p95 = unit.level[r].watts * ppt;
     // Controller, as the device has it: what sim.py passes from device.json, else the default in settings.def.
     // Left out are settings that do nothing here: the setpoints sent to the unit, the fans, the defrost thresholds
-    // on a liquid temperature the plant makes up, and target control's own setpoint steps
+    // on a liquid temperature the plant makes up, and target control's own setpoint loop
     float T = envf("TARGET", 21); // auto.t, before the curve
     heatctl_params_t p = {
         .target = T,
@@ -91,9 +91,10 @@ int main(int argc, char **argv)
         .cold_set = 23,
         .cold_min = 21.5,
         .cold_max = 25,
-        .cold_avg = 3 * 3600,
-        .cold_band = 0.4,
-        .cold_dwell = 3 * 3600,
+        .cold_avg = 120 * 60,
+        .cold_kp = 2,
+        .cold_ti = 540 * 60,
+        .cold_dwell = 60 * 60,
         .cold_quiet = envf("COLD_QUIET", -5),
         .defrost_enter = 5,
         .defrost_exit = 25,

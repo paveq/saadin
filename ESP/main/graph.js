@@ -145,16 +145,16 @@ var Graph = (function () {
                 return cold(i) ? v : null;
             })
         );
-        // In target control the setpoint steps 0.5 when the average room is outside the effective target ± cold.band
-        function band(sign) {
-            return tc(
-                d.effective.map(function (v, i) {
-                    return v == null || d.band == null || !cold(i) ? null : v + sign * d.band;
-                })
-            );
-        }
-        m.bandLo = band(-1);
-        m.bandHi = band(1);
+        // The heat target is watts in demand control; in target control it is the setpoint the PI loop asks for, which
+        // the setpoint follows in steps of 0.5
+        m.heattarget = d.heattarget.map(function (v, i) {
+            return cold(i) ? null : v;
+        });
+        m.asked = tc(
+            d.heattarget.map(function (v, i) {
+                return cold(i) ? v : null;
+            })
+        );
         m.coldset = tc(
             d.setpoint.map(function (v, i) {
                 return cold(i) ? v : null;
@@ -577,7 +577,8 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                 'The last 12 hours are loaded at first. All, or a longer range, loads that much of the log.',
                 'Refresh adds the new samples at the chosen interval and keeps the range shown.',
                 'A dashed line marks a change of kp or ti.',
-                'In target control the setpoint steps 0.5 ℃ when the average room is outside the shaded band.',
+                'In target control a PI loop on the average room asks for a setpoint, and the setpoint follows it in',
+                'steps of 0.5 ℃.',
                 'Heat request and its integral are watts of heat.',
                 'Heat target is the heat request and the making up, over some hours, for what defrosts cost.',
                 'Heat deficit is the heat target less the heat given so far: demand steps up to make it up.',
@@ -613,11 +614,11 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                             h: 220,
                             dp: 2,
                             series: [
-                                S('Target control band', m.bandHi, C.violet, { lo: m.bandLo }),
                                 S('Room', m.room, C.red),
                                 S('Target', m.target, C.blue, { step: 1 }),
                                 S('Effective target', m.effective, C.blue, { step: 1, dash: '5 4', w: 1.5 }),
                                 S('Average room', m.avg, C.violet),
+                                S('Setpoint asked for', m.asked, C.yellow, { dash: '5 4', w: 1.5 }),
                                 S('Setpoint', m.coldset, C.yellow, { step: 1 })
                             ]
                         },
@@ -634,7 +635,7 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                             dp: 0,
                             marks: 1,
                             series: [
-                                S('Heat target', d.heattarget, C.violet),
+                                S('Heat target', m.heattarget, C.violet),
                                 S('Heat request', d.heatw, C.orange),
                                 S('Integral', m.integral, C.orange, { dash: '5 4', w: 1.5 }),
                                 S('Demand level', m.levH, C.ink, { step: 1, w: 1.5 }),

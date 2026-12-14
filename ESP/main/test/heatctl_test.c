@@ -52,9 +52,10 @@ static heatctl_params_t params(void)
         .cold_set = 23,
         .cold_min = 21.5,
         .cold_max = 25,
-        .cold_avg = 180 * 60,
-        .cold_band = 0.4,
-        .cold_dwell = 180 * 60,
+        .cold_avg = 120 * 60,
+        .cold_kp = 2,
+        .cold_ti = 540 * 60,
+        .cold_dwell = 60 * 60,
         .cold_quiet = -5,
         .defrost_enter = 5,
         .defrost_exit = 25,
@@ -389,36 +390,29 @@ static void test_cold(void)
     run(&x, 3 * 3600);
     CHECK("short cold spell stays DEMAND", x.out.state == HEATCTL_DEMAND);
 
-    // COLD setpoint: steps of 0.5 when the room averaged over cold.avg is more than cold.band off the target, at most
-    // once per cold.dwell
+    // COLD setpoint: a PI loop on the room averaged over cold.avg, its output followed in steps of 0.5 at most once
+    // per cold.dwell
     memset(&x.s, 0, sizeof(x.s));
     x.in.outdoor = -20;
     x.in.room = 21;
     x.out = heatctl_step(&x.s, &x.p, &x.in, x.now);
     CHECK("COLD: setpoint starts at cold.set", NEAR(x.out.setpoint, 23));
     CHECK("COLD: average starts at the room", NEAR(x.out.integral, 21));
+    CHECK("COLD: PI output starts at the setpoint", NEAR(x.out.heattarget, 23));
     x.in.room = 19; // 2 under at once: still no step until cold.dwell after entering
-    int t = run_until(&x, HEATCTL_COLD, -1, 1);
+    run_until(&x, HEATCTL_COLD, -1, 1);
     float sp = x.out.setpoint;
     uint32_t in_cold = x.now - 1;
     while (x.out.setpoint == sp && x.now - in_cold < 6 * 3600)
         run(&x, 1);
-    CHECK("COLD: first step cold.dwell after entering", x.now - in_cold == 180 * 60);
+    CHECK("COLD: first step cold.dwell after entering", x.now - in_cold == 60 * 60);
     CHECK("COLD: step up 0.5", NEAR(x.out.setpoint, 23.5));
-    x.in.room = 21.3; // Within the band: no step however long
+    CHECK("COLD: PI output more than a step above", x.out.heattarget > x.out.setpoint + 0.5f);
+    x.in.room = 21.3;
     run(&x, 24 * 3600);
-    sp = x.out.setpoint;
-    run(&x, 24 * 3600);
-    CHECK("COLD: no step inside cold.band", x.out.setpoint == sp);
     CHECK("COLD: average follows the room", fabsf(x.out.integral - 21.3f) < 0.01f);
-    x.in.room = 20.3; // 1.0 down: the average is under target - 0.4 once 0.7 of it is in, ln(1/0.3) cold.avg, 217 min
-    uint32_t dropped = x.now;
-    while (x.out.setpoint == sp && x.now - dropped < 6 * 3600)
-        run(&x, 1);
-    t = x.now - dropped;
-    CHECK("COLD: step once the average leaves the band", t > 215 * 60 && t < 225 * 60); // And auto.smooth
-    CHECK("COLD: up by 0.5", NEAR(x.out.setpoint, sp + 0.5f));
-    // Room stays low: steps go on, 0.5 each, cold.dwell apart, up to t.max with cold.min and cold.max out of the way
+    // Room far under, the output far above: steps go on, 0.5 each, cold.dwell apart, up to t.max with cold.min and
+    // cold.max out of the way
     x.p.cold_min = 16;
     x.p.cold_max = 32;
     x.in.room = 18;
@@ -428,7 +422,7 @@ static void test_cold(void)
     for (int i = 0; i < 4 * 24 * 3600; i++) {
         run(&x, 1);
         if (x.out.setpoint != sp) {
-            if (!NEAR(x.out.setpoint - sp, 0.5) || x.now - at < 180 * 60)
+            if (!NEAR(x.out.setpoint - sp, 0.5) || (steps && x.now - at < 60 * 60))
                 ok = 0;
             sp = x.out.setpoint;
             at = x.now;
@@ -472,7 +466,8 @@ static void test_cold_limits(void)
     uint32_t at = x.now;
     while (NEAR(x.out.setpoint, 23) && x.now - at < 2 * 24 * 3600)
         run(&x, 1);
-    CHECK("cold.max lowered: next step cold.dwell later", NEAR(x.out.setpoint, 22.5) && x.now - at == 180 * 60);
+    CHECK("cold.max lowered: next step cold.dwell later at the soonest",
+          NEAR(x.out.setpoint, 22.5) && x.now - at >= 60 * 60);
     // Room warm: down to cold.min and no further
     float low = 99;
     for (int i = 0; i < 2 * 24 * 3600; i++) {
@@ -534,6 +529,147 @@ static void test_cold_limits(void)
     x.in.room = 24;
     run(&x, 2 * 24 * 3600);
     CHECK("cold.min 21.3: 21.5", x.out.setpoint == 21.5f);
+}
+
+// A made-up house for target control: the room answers a setpoint change by a quarter of it at once and the rest
+// over many hours
+typedef struct {
+    double slow;  // The slow part of the room (°C above the room at the starting setpoint with no extra need)
+    double need;  // Where the slow part settles at the starting setpoint (°C), lower for more heat needed
+    float set0;   // The starting setpoint
+    float room0;  // The room at the starting setpoint with no extra need
+    double fast;  // Part of a setpoint change the room shows at once
+    uint32_t tau; // Time constant of the rest (s)
+} house_t;
+
+static float house_room(const house_t *h, float setpoint)
+{
+    return h->room0 + h->fast * (setpoint - h->set0) + h->slow;
+}
+
+static void house_step(house_t *h, float setpoint)
+{ // One second
+    h->slow += ((1 - h->fast) * (setpoint - h->set0) + h->need - h->slow) / h->tau;
+}
+
+static void test_cold_house(void)
+{ // The heat need has gone up so that at the starting setpoint the room settles 0.6 under the target, and the room is
+    // there when target control begins. The setpoint has to go up about 0.6 for good, and the room answers slowly.
+    sim_t x;
+    start(&x);
+    memset(&x.s, 0, sizeof(x.s));
+    x.in.outdoor = -20;
+    house_t h = {.slow = -0.6, .need = -0.6, .set0 = 23, .room0 = 21, .fast = 0.25, .tau = 16 * 3600};
+    x.in.room = house_room(&h, h.set0);
+    x.out = heatctl_step(&x.s, &x.p, &x.in, x.now);
+    CHECK("house: COLD at cold.set", x.out.state == HEATCTL_COLD && NEAR(x.out.setpoint, h.set0));
+    float top = x.out.setpoint, over = -99;
+    for (int i = 0; i < 6 * 24 * 3600; i++) {
+        house_step(&h, x.out.setpoint);
+        x.in.room = house_room(&h, x.out.setpoint);
+        run(&x, 1);
+        if (x.out.setpoint > top)
+            top = x.out.setpoint;
+        if (x.out.integral - x.out.target > over)
+            over = x.out.integral - x.out.target;
+    }
+    float end = x.out.integral - x.out.target;
+    printf("house: setpoint up to %.1f, ends %.1f; average room up to %+.2f, ends %+.2f\n", top, x.out.setpoint, over,
+           end);
+    CHECK("house: setpoint not more than 1 past where it ends", top - x.out.setpoint <= 1.0f);
+    CHECK("house: average room not more than 0.2 over the target", over <= 0.2f);
+    CHECK("house: average room ends at the target", fabsf(end) <= 0.15f);
+}
+
+// COLD: the PI loop's output (out.heattarget) is cold.kp times how far the average room is under the target, plus
+// the integral
+static void test_cold_pi(void)
+{
+    sim_t x;
+    start(&x);
+    memset(&x.s, 0, sizeof(x.s));
+    x.p.cold_ti = 0; // P only
+    x.in.outdoor = -20;
+    x.out = heatctl_step(&x.s, &x.p, &x.in, x.now);
+    x.in.room = 20.5; // A spell 0.5 under: the output is up by cold.kp x 0.5, and the setpoint follows it
+    run(&x, 12 * 3600);
+    CHECK("cold.ti 0: output up by kp x error", fabsf(x.out.heattarget - 24) < 0.01f);
+    CHECK("cold.ti 0: setpoint follows", NEAR(x.out.setpoint, 24));
+    x.in.room = 21; // The error gone: so is the proportional action
+    run(&x, 12 * 3600);
+    CHECK("cold.ti 0: output back", fabsf(x.out.heattarget - 23) < 0.01f);
+    CHECK("cold.ti 0: setpoint back", NEAR(x.out.setpoint, 23));
+    x.in.room = 20.9; // A lasting error too small for a step on P alone: none with cold.ti 0...
+    run(&x, 2 * 24 * 3600);
+    CHECK("cold.ti 0: a small error moves nothing", NEAR(x.out.setpoint, 23));
+    x.p.cold_ti = 540 * 60; // ...but the integral takes the setpoint on
+    float u = x.out.heattarget;
+    uint32_t at = x.now;
+    while (NEAR(x.out.setpoint, 23) && x.now - at < 2 * 24 * 3600)
+        run(&x, 1);
+    // 0.15 more is needed for a step, at kp x 0.1 per ti: 6.75 h
+    CHECK("integral: a lasting error steps the setpoint",
+          NEAR(x.out.setpoint, 23.5) && x.now - at > 6 * 3600 && x.now - at < 7.5 * 3600 && x.out.heattarget > u);
+    run(&x, 2 * 24 * 3600);
+    CHECK("integral: and on", x.out.setpoint >= 24);
+    x.in.room = 21; // The error gone, the integral stays: so does the setpoint
+    run(&x, 12 * 3600);
+    float sp = x.out.setpoint;
+    run(&x, 2 * 24 * 3600);
+    CHECK("integral: setpoint stays with the error gone", x.out.setpoint == sp);
+}
+
+// COLD, long at a limit with an error the limit cannot make up: once the error turns, the setpoint comes off the
+// limit at once, as the integral did not run on while it was there
+static void test_cold_windup(void)
+{
+    sim_t x;
+    start(&x);
+    memset(&x.s, 0, sizeof(x.s));
+    x.in.outdoor = -20;
+    x.in.room = 20; // 1 under, and staying there whatever the setpoint
+    x.out = heatctl_step(&x.s, &x.p, &x.in, x.now);
+    run(&x, 3 * 24 * 3600);
+    CHECK("windup: at cold.max", NEAR(x.out.setpoint, 25));
+    x.in.room = 22;
+    uint32_t turned = x.now, crossed = 0;
+    while (NEAR(x.out.setpoint, 25) && x.now - turned < 24 * 3600) {
+        run(&x, 1);
+        if (!crossed && x.out.integral > x.out.target)
+            crossed = x.now;
+    }
+    CHECK("windup: off cold.max before the average room is past the target", !crossed && NEAR(x.out.setpoint, 24.5));
+    run(&x, 3 * 24 * 3600);
+    CHECK("windup: at cold.min", NEAR(x.out.setpoint, 21.5));
+    x.in.room = 20;
+    turned = x.now;
+    crossed = 0;
+    while (NEAR(x.out.setpoint, 21.5) && x.now - turned < 24 * 3600) {
+        run(&x, 1);
+        if (!crossed && x.out.integral < x.out.target)
+            crossed = x.now;
+    }
+    CHECK("windup: off cold.min before the average room is past the target", !crossed && NEAR(x.out.setpoint, 22));
+}
+
+// COLD on a stale reading: no step, and the average and the PI loop stand still
+static void test_cold_stale(void)
+{
+    sim_t x;
+    start(&x);
+    memset(&x.s, 0, sizeof(x.s));
+    x.in.outdoor = -20;
+    x.in.room = 20;
+    x.out = heatctl_step(&x.s, &x.p, &x.in, x.now);
+    run(&x, 60 * 60 - 600); // A step is due in 10 min
+    x.in.room = NAN;
+    run(&x, 1);
+    heatctl_out_t o = x.out;
+    run(&x, 1798);
+    CHECK("COLD stale: still COLD", x.out.state == HEATCTL_COLD);
+    CHECK("COLD stale: no step", x.out.setpoint == o.setpoint);
+    CHECK("COLD stale: average and output stand still",
+          x.out.integral == o.integral && x.out.heattarget == o.heattarget);
 }
 
 static void test_cold_quiet(void)
@@ -750,7 +886,7 @@ static void test_cold_hold(void)
     x.out = heatctl_step(&x.s, &x.p, &x.in, x.now);
     run_until(&x, HEATCTL_COLD, -1, 4000);
     x.in.room = 18; // A step up is due once cold.dwell is over, which falls in the hold after this defrost
-    run(&x, 180 * 60 - 600);
+    run(&x, 60 * 60 - 600);
     float sp = x.out.setpoint;
     x.in.liquid = -20;
     run(&x, 300);
@@ -764,6 +900,19 @@ static void test_cold_hold(void)
     run_until(&x, HEATCTL_COLD, HEATCTL_SUB_NONE, 10);
     run(&x, 1);
     CHECK("COLD hold over: setpoint rises", NEAR(x.out.setpoint, sp + 0.5f));
+
+    // A step down that falls due in a defrost waits for its end, but not for the end of the hold
+    memset(&x.s, 0, sizeof(x.s));
+    x.in.room = 24;
+    x.out = heatctl_step(&x.s, &x.p, &x.in, x.now);
+    run(&x, 60 * 60 - 300);
+    sp = x.out.setpoint;
+    x.in.liquid = -20;
+    run(&x, 600);
+    CHECK("COLD defrost: no step", x.out.sub == HEATCTL_SUB_DEFROST && x.out.setpoint == sp);
+    x.in.liquid = 35;
+    run(&x, 1);
+    CHECK("COLD defrost over: step down in the hold", x.out.sub == HEATCTL_SUB_HOLD && NEAR(x.out.setpoint, sp - 0.5f));
 }
 
 // defrost.hold 0 turns the hold off
@@ -1489,7 +1638,7 @@ static void test_no_integral(void)
     x.in.room = 20.5;
     run(&x, 1);
     CHECK("cold.avg 0: average is the room", x.out.integral == x.out.room);
-    run(&x, 180 * 60);
+    run(&x, 60 * 60);
     CHECK("cold.avg 0: steps on the room", NEAR(x.out.setpoint, 23.5));
 }
 
@@ -1617,18 +1766,25 @@ static void test_keep_cold(void)
     x.in.outdoor = -20;
     x.out = heatctl_step(&x.s, &x.p, &x.in, x.now);
     run_until(&x, HEATCTL_COLD, -1, 4000);
-    x.in.room = 19;
+    x.in.room = 20.4;
     run(&x, 4 * 3600);
     heatctl_out_t o = x.out;
-    float avg = x.s.cold_room;
-    CHECK("keep cold: setpoint moved", o.state == HEATCTL_COLD && o.setpoint > 23.4f);
+    float avg = x.s.cold_room, integral = x.s.cold_i;
+    CHECK("keep cold: setpoint and integral moved", o.state == HEATCTL_COLD && o.setpoint > 23.4f && integral > 23.2f);
     heatctl_keep_t k = keep(&x);
     reboot(&x, &k, CLOCK + 60);
     run(&x, 1);
     CHECK("resume cold: COLD", x.out.state == HEATCTL_COLD && x.out.changed && x.out.resumed);
     CHECK("resume cold: setpoint and average kept", x.out.setpoint == o.setpoint && x.out.integral == avg);
+    CHECK("resume cold: integral kept", x.s.cold_i == integral && fabsf(x.out.heattarget - o.heattarget) < 0.001f);
     CHECK("resume cold: demand 100", x.out.demand == 100 && !x.out.quiet);
     CHECK("resume cold: reason", strstr(x.out.reason, "resumed") && strstr(x.out.reason, "setpoint"));
+    x.in.room = 18; // A step soon due: not before cold.dwell from the resume
+    float sp = x.out.setpoint;
+    uint32_t at = x.now; // Resumed in the step just taken
+    while (x.out.setpoint == sp && x.now - at < 4 * 3600)
+        run(&x, 1);
+    CHECK("resume cold: next step cold.dwell after", x.now - at == 60 * 60);
     run(&x, 4 * 3600);
     CHECK("resume cold: stays COLD while cold", x.out.state == HEATCTL_COLD);
 
@@ -1855,6 +2011,7 @@ static void test_keep_reject(void)
         {"cold setpoint above t.max", 11, 32.5, CLOCK, 1, 1},
         {"cold average NAN", 12, NAN, CLOCK, 1, 1},
         {"cold setpoint NAN", 11, NAN, CLOCK, 1, 1},
+        {"cold integral NAN", 13, NAN, CLOCK, 1, 1},
     };
     for (unsigned i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
         heatctl_keep_t k = bad[i].cold ? goodcold : good;
@@ -1896,6 +2053,9 @@ static void test_keep_reject(void)
             break;
         case 12:
             k.cold_room = bad[i].value;
+            break;
+        case 13:
+            k.cold_i = bad[i].value;
             break;
         }
         if (bad[i].sealed)
@@ -1956,6 +2116,10 @@ int main(void)
     test_idle_only_from_lowest();
     test_cold();
     test_cold_limits();
+    test_cold_house();
+    test_cold_pi();
+    test_cold_windup();
+    test_cold_stale();
     test_cold_quiet();
     test_defrost();
     test_defrost_rearm();

@@ -1854,10 +1854,8 @@ static esp_err_t web_graph_json(httpd_req_t *req)
         char text[HEATCTL_LEVELS_MAX * 20];
         heatctl_parse_table(&table, demandtable ?: "", revk_settings_find("demandtable", NULL)->def);
         heatctl_format_table(&table, text, sizeof(text));
-        // And cold.band (0.01 ℃), for the band the average room is kept in under target control
-        out("{\"interval\":%d,\"table\":\"%s\",\"band\":%d,\"boot\":%lu,\"begin\":%lu,\"seq\":%lu,\"ago\":[",
-            HEATLOG_INTERVAL, text, coldband * 100 / coldband_scale, (unsigned long)heatlogboot, (unsigned long)oldest,
-            (unsigned long)begin);
+        out("{\"interval\":%d,\"table\":\"%s\",\"boot\":%lu,\"begin\":%lu,\"seq\":%lu,\"ago\":[", HEATLOG_INTERVAL,
+            text, (unsigned long)heatlogboot, (unsigned long)oldest, (unsigned long)begin);
     }
     for (uint32_t i = 0, ago = 0; i < n; i++) {
         const heatlog_sample_t *p = get(i);
@@ -3565,7 +3563,8 @@ static void heatctl_settings(heatctl_params_t *p)
     p->cold_min = (float)coldmin / coldmin_scale;
     p->cold_max = (float)coldmax / coldmax_scale;
     p->cold_avg = coldavg * 60;
-    p->cold_band = (float)coldband / coldband_scale;
+    p->cold_kp = (float)coldkp / coldkp_scale;
+    p->cold_ti = coldti * 60;
     p->cold_dwell = colddwell * 60;
     p->cold_quiet = coldquiet;
     p->defrost_enter = defrostenter;
@@ -3675,7 +3674,7 @@ static void heatctl_tick(uint32_t now)
         .heatout = in.heatout,
         .integral = pi || cold ? o.integral : NAN, // In COLD the average room
         .deficit = o.deficit,
-        .heattarget = o.heattarget,
+        .heattarget = o.heattarget, // In COLD the setpoint the PI loop asks for
         .scale = o.scale,
         .kp = pi ? p.kp : NAN,
         .ti = pi ? p.ti / 60.0 : NAN,

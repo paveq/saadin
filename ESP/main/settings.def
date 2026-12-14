@@ -116,9 +116,10 @@ u8	cold.hold	60		.live	.unit="min"			// Outdoor temperature must stay past cold.
 u16	cold.set	23		.live	.decimal=1 .unit="℃"		// Setpoint on entering target control
 u16	cold.min	21.5		.live	.decimal=1 .unit="℃"		// Target control: setpoint no lower than this (and t.min)
 u16	cold.max	25		.live	.decimal=1 .unit="℃"		// Target control: setpoint no higher than this (and t.max)
-u16	cold.avg	180		.live	.unit="min"			// Target control: room temperature averaged over this long, 0 for none
-u8	cold.band	0.4		.live	.decimal=1 .unit="℃"		// Target control: setpoint steps 0.5℃ when the average room is further than this from the target
-u16	cold.dwell	180		.live	.unit="min"			// Target control: minimum time between setpoint steps
+u16	cold.avg	120		.live	.unit="min"			// Target control: room temperature averaged over this long, 0 for none
+u8	cold.kp		2		.live	.decimal=1			// Target control: setpoint change per degree the average room is below target
+u16	cold.ti		540		.live	.unit="min"			// Target control: integral time, 0 for none (P only)
+u16	cold.dwell	60		.live	.unit="min"			// Target control: minimum time between 0.5℃ setpoint steps
 s8	cold.quiet	-5		.live	.unit="℃"			// Target control: quiet outdoor on down to this outdoor temperature, off below it (at or above cold.exit for never)
 enum	cold.fan	5		.live	.enums="Leave,Auto,1,2,3,4,5,Quiet,Outdoor"	// Fan in target control
 s	cold.fanmap			.live					// Fan in target control by outdoor temperature (cold.fan Outdoor), outdoor:fan,... fan A, 1-5 or Q, e.g. -5:5,0:4,5:3
