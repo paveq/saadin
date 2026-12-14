@@ -240,6 +240,22 @@ FMI_REPLY = """<wfs:member><BsWfs:BsWfsElement gml:id="BsWfsElement.1.1.1"><BsWf
 </wfs:member>"""
 
 
+def test_kp_and_ti_are_read_by_the_control_in_use(d):
+    """The kp and ti columns hold pid.kp and pid.ti in demand control, cold.kp (in 1/100) and cold.ti in target
+    control: a switch between the two is not a change of either setting"""
+    raw = make_raw(4)
+    n = len(raw["ago"])
+    cold = [n // 4 <= i < n // 2 for i in range(n)]
+    raw["state"] = [3 if c else heatlog.DEMAND for c in cold]
+    raw["kp"] = [200 if c else 900 for c in cold]
+    raw["ti"] = [540 if c else 90 for c in cold]
+    name = save_log(d, raw)
+    code, out = script("report.py", "check", name)
+    assert code == 0 and "kp changed" not in out and "ti changed" not in out, out
+    got = pull.report.inferred(heatlog.Log(os.path.join(d, name)))
+    assert (got.get("pid.kp"), got.get("pid.ti"), got.get("cold.kp"), got.get("cold.ti")) == (900, 90, 2, 540), got
+
+
 def test_weather_reply_is_read(d):
     rows = weather.parse_reply(FMI_REPLY)
     at = calendar.timegm((2026, 11, 15, 2, 0, 0))

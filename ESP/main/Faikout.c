@@ -3676,8 +3676,12 @@ static void heatctl_tick(uint32_t now)
         .deficit = o.deficit,
         .heattarget = o.heattarget, // In COLD the setpoint the PI loop asks for
         .scale = o.scale,
-        .kp = pi ? p.kp : NAN,
-        .ti = pi ? p.ti / 60.0 : NAN,
+        .kp = pi     ? p.kp
+              : cold ? p.cold_kp
+                     : NAN, // In COLD cold.kp and cold.ti
+        .ti = pi     ? p.ti / 60.0
+              : cold ? p.cold_ti / 60.0
+                     : NAN,
         .target = autot ? (float)autot / autot_scale : NAN,
         .effective = o.state != HEATCTL_OFF ? o.target : NAN,
         .setpoint = (daikin.status_known & CONTROL_temp) ? daikin.temp : NAN,

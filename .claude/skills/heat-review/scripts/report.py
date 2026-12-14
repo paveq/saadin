@@ -116,7 +116,7 @@ def inferred(s):
             last = None
     if len(stays) >= 3:
         out["demand.rate"] = min(stays)
-    for col, name in (("kp", "pid.kp"), ("ti", "pid.ti")):
+    for col, name in (("kp", "pid.kp"), ("ti", "pid.ti"), ("coldkp", "cold.kp"), ("coldti", "cold.ti")):
         v = [x for x in s.col(col) if x is not None]
         if v:
             out[name] = v[-1]
@@ -174,7 +174,8 @@ def cmd_check(s, args):
                 "log (device.json is what the device runs on now)" % (name, value, rec))
         else:
             add(OK, "%s is %.4g by the log, as on record" % (name, value))
-    for col, label in (("kp", "pid.kp"), ("ti", "pid.ti"), ("target", "target")):
+    for col, label in (("kp", "pid.kp"), ("ti", "pid.ti"), ("coldkp", "cold.kp"), ("coldti", "cold.ti"),
+                       ("target", "target")):
         v = s.col(col)
         ch = [(s.t[i], v[i - 1], v[i]) for i in range(1, s.n) if v[i] is not None and v[i - 1] is not None and
               v[i] != v[i - 1]]
