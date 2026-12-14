@@ -2,6 +2,16 @@
 
 Every user-visible change in Säädin since it was forked from upstream Faikout, newest first. As required by GPL-3.0 §5(a), this is the dated record of how Säädin differs from Faikout. [README.md](README.md#changes-from-faikout) has a summary.
 
+## 2026-12-14
+
+- Target control moves the setpoint with a PI loop on the average room, in place of the band. A house answers a setpoint change only in small part at once and mostly over many hours, so the band rule kept stepping until the average was back in the band, by which time the setpoint was well past what the house needed, and then did the same the other way.
+  - The setpoint asked for is `cold.kp` (2) °C for each °C the average room is under the target, plus an integral with an integral time of `cold.ti` (540 min, 0 for none). The setpoint follows it in steps of 0.5 °C, once it is more than 0.35 °C away, one step per `cold.dwell` at most however far away it is, never during a defrost and not up in the hold after one. It starts at `cold.set`, as before, and the integral with it.
+  - While the setpoint is held at `cold.min` or `cold.max`, the integral does not run on past it, so the setpoint comes off the limit as soon as the room turns.
+  - New defaults: `cold.avg` 120 min (was 180), `cold.dwell` 60 min (was 180). A device on which `cold.avg` or `cold.dwell` was set keeps that value: set them to 120 and 60 for the new defaults.
+  - `cold.band` is gone. `cold.kp` and `cold.ti` are back, with new meanings and defaults.
+  - The integral is kept over a restart with the setpoint and the average. A target control state kept over a restart by older firmware is not resumed.
+- The heating graph no longer draws the target control band, and `/graph.json` no longer has `band`. In target control the Room strip has the setpoint the PI loop asks for, before the 0.5 °C steps, as a dashed line. The heat log carries it in the `heattarget` column while in target control, in 0.01 °C as the average room is in `integral`.
+
 ## 2026-11-27
 
 - Target control keeps its setpoint within `cold.min`…`cold.max`, two new settings, 21.5 and 25 °C by default. It used to range over all of `t.min`…`t.max` (16…32 °C), which still apply. When the unit gives all it has and the room is still under the target, a higher setpoint heats no more, and the setpoint used to climb on to 32 °C and then take hours per degree to come back down once the weather eased, with the room over the target meanwhile.

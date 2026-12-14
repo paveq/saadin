@@ -13,11 +13,12 @@
 #define HEATCTL_DEFROST_SPREAD 7200 // The heat a defrost cost is asked for over about this long (s)
 #define HEATCTL_SCALE_SMOOTH 1800   // Smoothing of the heat the unit gives per watt of the demand table (s)
 #define HEATCTL_QUIET_HYST 0.5      // COLD: quiet outdoor back on this far above cold.quiet (°C)
+#define HEATCTL_COLD_HYST 0.35      // COLD: a 0.5 setpoint step once the PI output is further than this from it (°C)
 #define HEATCTL_FAN_LEAVE (-1)      // Fan: leave alone
 #define HEATCTL_FAN_MAP (-2)        // Fan: by outdoor temperature, from the state's fan map
 
 #define HEATCTL_KEEP_MAGIC 0x5361644bu // heatctl_keep_t.magic, "SadK"
-#define HEATCTL_KEEP_VERSION 2   // heatctl_keep_t: bump whenever a field is added, removed, moved or changes meaning
+#define HEATCTL_KEEP_VERSION 3   // heatctl_keep_t: bump whenever a field is added, removed, moved or changes meaning
 #define HEATCTL_KEEP_AGE 1800    // A kept block older than this (s) is not resumed
 #define HEATCTL_RESUMED_SHOW 600 // out.resumed is set for this long after a resume (s)
 
@@ -48,7 +49,7 @@ typedef enum {
     HEATCTL_OFF,      // Disabled, unit off, or not heating: nothing is sent
     HEATCTL_IDLE,     // Heating off (low setpoint)
     HEATCTL_DEMAND,   // Fixed setpoint, PI loop on demand
-    HEATCTL_COLD,     // Target control: demand 100, setpoint steps on the average room
+    HEATCTL_COLD,     // Target control: demand 100, PI loop on setpoint from the average room
     HEATCTL_NOSENSOR, // No room reading, plain unit thermostat
 } heatctl_state_t;
 
@@ -88,7 +89,8 @@ typedef struct {
     float cold_min;      // Setpoint in COLD no lower than this...
     float cold_max;      // ...and no higher than this, both to the nearest 0.5 and within tmin…tmax
     uint32_t cold_avg;   // Room averaged over this long (s), 0 for none
-    float cold_band;     // A 0.5 °C setpoint step when the average room is further than this from the target (°C)
+    float cold_kp;       // °C of setpoint per °C the average room is under the target
+    float cold_ti;       // Integral time (s), 0 for none
     uint32_t cold_dwell; // Minimum time between setpoint steps (s)
     float cold_quiet;    // Quiet outdoor on in COLD while outdoor is at or above this, off below it (°C)
     // DEFROST
@@ -129,7 +131,8 @@ typedef struct {
     float heatw;    // Heat request (W of heat), NAN when not in use
     float integral; // Integral: W of heat in DEMAND/IDLE; in COLD the average room (°C)
     float deficit; // Heat deficit (Wh): heat target less heat given so far, negative for a surplus, NAN when not in use
-    float heattarget;   // Heat target (W): the heat request and the making up for defrosts, NAN when not in use
+    float heattarget;   // Heat target (W): the heat request and the making up for defrosts; in COLD the setpoint
+                        // the PI loop asks for (°C), before the 0.5 steps and the limits; NAN when not in use
     float scale;        // Heat taken per watt of the demand table (W per W), NAN when not in use
     float room;         // Smoothed room temperature, NAN if none
     float outdoor;      // Smoothed outdoor temperature, NAN if unknown
@@ -153,6 +156,7 @@ typedef struct {      // Controller state kept over a restart (in RTC memory), s
     float debt;       // DEMAND defrost debt (Wh)
     float setpoint;   // COLD setpoint
     float cold_room;  // COLD average room (°C)
+    float cold_i;     // COLD integral (°C of setpoint)
     uint32_t crc;     // CRC-32 of all before it
 } heatctl_keep_t;
 
@@ -182,6 +186,7 @@ typedef struct {
     float scale;               // Heat the unit gives per watt of the demand table, smoothed, 0 if not set yet
     double cold_room;          // COLD average room (°C), NAN until there is a reading; double, as a float stops
                                // moving at about 0.01 °C off with a step of a second in hours
+    double cold_i;             // COLD integral (°C of setpoint), double as cold_room is
     float heatw;               // Last heat request (W of heat)
     int level;                 // Current level (DEMAND)
     uint32_t level_at;         // Time of the last demand change

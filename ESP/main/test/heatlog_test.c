@@ -202,12 +202,16 @@ static void test_tuning(void)
         in.kp = i < I - 5 ? 300 : 400;
         heatlog_add(&l, &in, now);
     }
-    in.state = HEATCTL_COLD; // The COLD loop: integral as setpoint (°C), kp in °C per °C
+    // Into COLD within the sample: integral the average room (°C), heat target the setpoint the PI loop asks for (°C),
+    // kp in °C per °C
     in.integral = 24.25;
     in.kp = 2;
     in.ti = 120;
-    for (int i = 0; i < HEATLOG_INTERVAL; i++, now++)
+    for (int i = 0; i < HEATLOG_INTERVAL; i++, now++) {
+        in.state = i < 3 ? HEATCTL_DEMAND : HEATCTL_COLD;
+        in.heattarget = i < 3 ? 3000 : i < I - 5 ? 24 : 23.756;
         heatlog_add(&l, &in, now);
+    }
     heatlog_add(&l, &in, now);
     CHECK("tuning two samples", heatlog_get(&l, out, 4) == 2);
     CHECK("smoothed room is the mean", out[0].smoothed == 2120);
@@ -219,6 +223,7 @@ static void test_tuning(void)
     CHECK("cold integral in 0.01 °C", out[1].state == HEATCTL_COLD && out[1].integral == 2425);
     CHECK("cold kp in 0.01", out[1].kp == 200);
     CHECK("cold ti in minutes", out[1].ti == 120);
+    CHECK("cold heat target is the setpoint asked for, the last, in 0.01 °C", out[1].heattarget == 2376);
 }
 
 static void test_wrap(void)

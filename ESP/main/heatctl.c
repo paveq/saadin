@@ -349,7 +349,8 @@ static void enter_cold(heatctl_t *s, const heatctl_params_t *p, heatctl_out_t *o
     enter(s, out, now, HEATCTL_COLD, keep_hold(s));
     s->cold_room = s->room_ok ? s->room : NAN; // The average starts at the room
     s->setpoint = round_half(cold_clamp(p, p->cold_set));
-    s->setpoint_at = now; // The first step comes cold.dwell after entering at the soonest
+    s->cold_i = s->setpoint; // The PI loop starts where the setpoint does
+    s->setpoint_at = now;    // The first step comes cold.dwell after entering at the soonest
 }
 
 // Track how long a condition has held
@@ -432,6 +433,7 @@ void heatctl_keep(const heatctl_t *s, const heatctl_params_t *p, heatctl_keep_t 
     k->debt = s->debt;
     k->setpoint = s->setpoint;
     k->cold_room = s->cold_room;
+    k->cold_i = s->cold_i;
     k->crc = keep_crc(k);
 }
 
@@ -448,7 +450,7 @@ static const char *keep_check(const heatctl_t *s, const heatctl_params_t *p, uin
     if (keep_age(s, now) > HEATCTL_KEEP_AGE)
         return "too old";
     if (!isfinite(k->integral) || !isfinite(k->scale) || !isfinite(k->deficit) || !isfinite(k->debt) ||
-        !isfinite(k->setpoint) || (k->state == HEATCTL_COLD && !isfinite(k->cold_room)))
+        !isfinite(k->setpoint) || (k->state == HEATCTL_COLD && (!isfinite(k->cold_room) || !isfinite(k->cold_i))))
         return "bad value";
     float cop = table_cop(p);
     if (k->scale && (k->scale < cop / 2 || k->scale > cop * 2)) // As the DEMAND step clamps it, 0 if not learnt yet
@@ -496,9 +498,11 @@ static void keep_resume(heatctl_t *s, heatctl_out_t *out, uint32_t now, int leve
     } else if (k->state == HEATCTL_COLD) {
         enter(s, out, now, HEATCTL_COLD, HEATCTL_SUB_NONE);
         s->cold_room = k->cold_room;
+        s->cold_i = k->cold_i;
         s->setpoint = k->setpoint;
         s->setpoint_at = now;
-        reason(out, "resumed after restart, setpoint %.1f, average room %.2f", k->setpoint, k->cold_room);
+        reason(out, "resumed after restart, setpoint %.1f, average room %.2f, integral %.2f", k->setpoint, k->cold_room,
+               k->cold_i);
     } else {
         enter(s, out, now, HEATCTL_IDLE, k->rest ? HEATCTL_SUB_REST : HEATCTL_SUB_NONE);
         s->integral = k->integral; // To carry on with when heating comes on again
@@ -786,7 +790,7 @@ heatctl_out_t heatctl_step(heatctl_t *s, const heatctl_params_t *p, const heatct
             out.fan = state_fan(s, p, p->idle_fan, &p->idle_fanmap, outdoor, now);
         out.integral = s->integral;
         break;
-    case HEATCTL_COLD:
+    case HEATCTL_COLD: {
         if (!stale) { // Room averaged over cold.avg, defrost dips and all: they are part of the room the house has
             if (!isfinite(s->cold_room) || !p->cold_avg)
                 s->cold_room = room;
@@ -797,18 +801,26 @@ heatctl_out_t heatctl_step(heatctl_t *s, const heatctl_params_t *p, const heatct
             s->setpoint = cold_clamp(p, s->setpoint);
             s->setpoint_at = now;
         }
+        // PI on the average room, in °C of setpoint. A house answers a setpoint change over hours, so the integral
+        // is slow and the setpoint follows the output in steps of 0.5, one per cold.dwell at most.
+        float lo = cold_clamp(p, -INFINITY), hi = cold_clamp(p, INFINITY);
+        double ce = isfinite(s->cold_room) ? target - s->cold_room : 0;
+        double u = p->cold_kp * ce + s->cold_i;
+        if (!stale && p->cold_ti > 0) { // cold.ti 0: no integral, P only
+            double di = p->cold_kp * ce * dt / p->cold_ti;
+            if ((di > 0 && u >= hi) || (di < 0 && u <= lo))
+                di = 0; // Anti-windup: not on past a limit, so the setpoint comes off it as soon as the error turns
+            s->cold_i += di;
+        }
+        if (s->cold_i < lo || s->cold_i > hi)
+            s->cold_i = cold_clamp(p, s->cold_i); // Within the limits, also when one moves
+        u = p->cold_kp * ce + s->cold_i;
+        float want = cold_clamp(p, u);
         if (!stale && s->sub != HEATCTL_SUB_DEFROST && isfinite(s->cold_room) &&
-            now - s->setpoint_at >= p->cold_dwell) { // A step of 0.5 when the average is outside target ± cold.band
-            float want = s->setpoint;
-            if (s->cold_room > target + p->cold_band)
-                want -= 0.5;
-            else if (s->cold_room < target - p->cold_band && !noraise)
-                want += 0.5;
-            want = cold_clamp(p, want);
-            if (want != s->setpoint) {
-                s->setpoint = want;
-                s->setpoint_at = now;
-            }
+            now - s->setpoint_at >= p->cold_dwell && fabsf(want - s->setpoint) > HEATCTL_COLD_HYST &&
+            (want < s->setpoint || !noraise)) {
+            s->setpoint = cold_clamp(p, s->setpoint + (want > s->setpoint ? 0.5f : -0.5f));
+            s->setpoint_at = now;
         }
         // Quiet outdoor down to cold.quiet, for gentler running and defrosts, then the unit's full output
         if (isnan(outdoor) || outdoor < p->cold_quiet)
@@ -820,12 +832,14 @@ heatctl_out_t heatctl_step(heatctl_t *s, const heatctl_params_t *p, const heatct
         out.setpoint = s->setpoint;
         out.fan = state_fan(s, p, p->cold_fan, &p->cold_fanmap, outdoor, now);
         out.integral = s->cold_room;
+        out.heattarget = u;
         for (int i = p->table.n - 1; i >= 0; i--)
             if (p->table.level[i].quiet == out.quiet) {
                 out.heatw = p->table.level[i].watts * table_cop(p);
                 break;
             }
         break;
+    }
     case HEATCTL_NOSENSOR: // Plain unit thermostat on the unit's own sensor
         out.demand = 100;
         out.quiet = 0;

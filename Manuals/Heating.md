@@ -56,9 +56,10 @@ Heating starts again when the room falls below the target, after at least `idle.
 
 When it stays below `cold.enter` (+2 °C) outside for `cold.hold` (60 minutes), the controller stops limiting demand and lets the unit's own thermostat run it. Around freezing, where the unit defrosts often, this copes with defrosts better than demand control. The unit holds its own air intake at about the setpoint plus 2.5 °C, which leaves the room near the setpoint plus 0.5–1 °C, varying with the weather and the time of day. The controller steers the room to the target by moving the setpoint:
 
-- It averages the room over `cold.avg` (3 hours), so a single defrost barely moves the average.
-- When the average is more than `cold.band` (0.4 °C) above the target, the setpoint goes down 0.5 °C; more than that below the target, up 0.5 °C.
-- After a step, or on entering target control, it waits at least `cold.dwell` (3 hours) before the next one, so the room can show what the last step did.
+- It averages the room over `cold.avg` (2 hours), so a single defrost barely moves the average.
+- A PI loop on the average room works out the setpoint the room needs: `cold.kp` (2) °C of setpoint for each °C the average is under the target, plus an integral that adds up the error over hours (`cold.ti`, 9 hours). A house answers a setpoint change only in small part at once and mostly over many hours, so the integral is slow, and what stays of the setpoint change is in the integral, not in the error.
+- The setpoint follows the setpoint asked for in steps of 0.5 °C: one step once it is more than 0.35 °C away, and at least `cold.dwell` (1 hour) between steps, also after entering target control. It is one step at a time however far away the setpoint asked for is, as big setpoint jumps are reported to bring on defrost loops.
+- The setpoint stays within `cold.min`…`cold.max`. While it is held at one of them, the integral does not add up any further that way, so the setpoint comes off the limit as soon as the room turns.
 
 Quiet outdoor stays on down to `cold.quiet` (−5 °C) outside. The outdoor unit then runs gentler, and builds up frost more slowly, so it defrosts less often. Below that it is off, so the unit can give all it has. It comes back on once it is 0.5 °C above `cold.quiet` again. To run target control with quiet outdoor always off, set `cold.quiet` to `cold.exit` or above.
 
@@ -70,7 +71,7 @@ It goes back to demand control when it stays above `cold.exit` (+5 °C) for 60 m
 
 When the liquid temperature drops below `defrost.enter` (5 °C), the controller treats it as a defrost. It keeps its outputs as they are until the liquid temperature is back to `defrost.exit` (25 °C), or for at most `defrost.max` (30 minutes). The web status line shows "❄ defrost".
 
-For `defrost.hold` (10 minutes) after a defrost, demand stays at `defrost.holdmax` or below and does not go up, so the unit settles after the defrost. The default 100% means 100% with quiet outdoor: plain 100% is never used in the hold, because without a limit the unit surges to full power after a defrost. Set 95% to hold it down further. In target control the setpoint does not go up either, and the room average keeps running. The integral keeps running, so it learns the heat the defrost cost, and demand can step up when the hold ends. The status line shows "after defrost". If a fan speed is set for the state, it is sent again, because the unit does not restore it after a defrost.
+For `defrost.hold` (10 minutes) after a defrost, demand stays at `defrost.holdmax` or below and does not go up, so the unit settles after the defrost. The default 100% means 100% with quiet outdoor: plain 100% is never used in the hold, because without a limit the unit surges to full power after a defrost. Set 95% to hold it down further. In target control the setpoint does not go up either, and the room average and the integral keep running; a step is never taken during the defrost itself. The integral keeps running, so it learns the heat the defrost cost, and demand can step up when the hold ends. The status line shows "after defrost". If a fan speed is set for the state, it is sent again, because the unit does not restore it after a defrost.
 
 With `defrost.watchdog` on (it is off by default), if there are more than `defrost.loops` (3) defrosts within `defrost.window` (90 minutes), the controller turns heating off for `defrost.rest` (15 minutes). The fan is on auto for that time, whatever `idle.fan` is, and the fan for the state is set again when heating resumes. Demand control carries on with the integral it had. The status line shows "rest after defrost loop". This stops the unit from defrosting over and over.
 
@@ -164,13 +165,14 @@ Set these on the *Advanced* settings page, or over MQTT. While the controller is
 |`cold.exit`|+5 °C|Back to demand control above this outdoor temperature|
 |`cold.hold`|60 min|The outdoor temperature must stay past `cold.enter` or `cold.exit` this long|
 |`cold.set`|23 °C|Setpoint on entering target control. Set it near what the room needs: the room runs about 0.5–1 °C over the setpoint|
-|`cold.avg`|180 min|The room is averaged over this long. 0 takes the room as it is|
-|`cold.band`|0.4 °C|The setpoint steps 0.5 °C when the average room is further than this from the target|
-|`cold.dwell`|180 min|Minimum time between setpoint steps, and from entering target control to the first|
+|`cold.avg`|120 min|The room is averaged over this long. 0 takes the room as it is|
+|`cold.kp`|2|Setpoint change (°C) per °C the average room is below the target|
+|`cold.ti`|540 min|Integral time. 0 for no integral (P only)|
+|`cold.dwell`|60 min|Minimum time between 0.5 °C setpoint steps, and from entering target control to the first|
 |`cold.quiet`|−5 °C|Quiet outdoor on down to this outdoor temperature, off below it|
 |`cold.fan`|Leave|Fan speed in target control. Outdoor sets it by outdoor temperature from `cold.fanmap`|
 
-These defaults come from replaying 165 hours of the unit running on its own setpoint. They have not run on a real unit yet.
+The defaults of the setpoint loop have not run on a real unit yet.
 
 ### Defrost
 
@@ -230,7 +232,7 @@ Or set `auto.topic` to a topic to follow and `auto.payload` to the JSON field in
 - **MQTT:** each change of state is sent to `info/GuestAC/heatctl`, with the reason and the inputs.
 - **Home Assistant:** a "Control state" sensor, "Heat request", "Heating integral" and "Effective target" sensors, and numbers for "Heating target", "Heating gain" (`pid.kp`) and "Heating integral time" (`pid.ti`). `hvac_action` shows heating, idle or defrosting.
 - **Graph:** the *Heating graph* link at the bottom of the main page, above *Settings*, opens `/graph`. It shows up to the last 5 days as strips stacked on one time axis, in five groups. Each strip has one scale, so a defrost lines up down the page.
-  - **Room:** the room temperature as the controller sees it (after `auto.smooth`), the target and the effective target, with the outdoor temperature in a strip below. The setpoint and, in target control, the average room are hidden until you click them in the legend.
+  - **Room:** the room temperature as the controller sees it (after `auto.smooth`), the target and the effective target, with the outdoor temperature in a strip below. In target control it also shows the average room, the setpoint the PI loop asks for (before the 0.5 °C steps), and the setpoint.
   - **Heat wanted and given**, in watts of heat: the heat request and its integral, the heat target, the demand level, the estimated heat output and its mean over the last 2 hours. The heat target is the heat request plus the making up for what the last defrosts cost. The demand level line is the heat the controller takes the level in use to give (its watts in `demand.table` times the heat per watt), so it shows demand stepping between the levels around the heat request. The mean heat output counts the defrosts in, so it should follow the heat request; if it stays above or below, the controller is not getting the heat it asks for. The proportional part is hidden until you click it. A strip below has the heat deficit (Wh): the heat target less the heat given so far, which demand steps up or down to bring back to nothing.
   - **Compressor side:** a band with the name of the demand level in use (`95`, `100q`, `100`), darker for more watts in `demand.table`; the power consumption, with the level's watts in `demand.table` as a line to check it against; and the compressor frequency (Hz).
   - **Air side:** the unit's liquid temperature and its own room reading, and the indoor fan speed (rpm) as the unit reports it. With the compressor side they show how the unit responds to each demand level and what a defrost looks like. The fan speed is the real one, so it shows when the unit slows the fan because the coil is cool, whatever fan setting is chosen.

@@ -25,7 +25,7 @@ typedef struct {      // Inputs, about once a second, NAN if not known
     float demand;     // Unit demand (%), last
     float integral;   // PI integral, last: W, or the average room (°C) in COLD
     float deficit;    // Heat deficit (Wh), last
-    float heattarget; // Heat target (W), mean
+    float heattarget; // Heat target (W), mean; in COLD the setpoint the PI loop asks for (°C), last
     float scale;      // Heat taken per watt of the demand table (W per W), last
     float kp;         // PI gain in use, last: W per °C, none in COLD
     float ti;         // PI integral time in use (min), last
@@ -53,7 +53,7 @@ typedef struct { // One sample, temperatures in 0.01 °C, HEATLOG_NONE if not kn
     int16_t demand;     // %
     int16_t integral;   // W, or 0.01 °C in COLD
     int16_t deficit;    // Wh
-    int16_t heattarget; // W
+    int16_t heattarget; // W, or 0.01 °C in COLD
     int16_t scale;      // 0.01 W per W
     int16_t kp;         // W per °C
     int16_t ti;         // min
