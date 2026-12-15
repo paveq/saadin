@@ -2,6 +2,13 @@
 
 Every user-visible change in Säädin since it was forked from upstream Faikout, newest first. As required by GPL-3.0 §5(a), this is the dated record of how Säädin differs from Faikout. [README.md](README.md#changes-from-faikout) has a summary.
 
+## 2026-12-15
+
+- Target control's integral adds up how far the room itself is under the target, not the average room. The average (`cold.avg`) is there to keep the defrost dips out of the proportional part; under the integral, which averages by adding up, it only made the integral `cold.avg` late. The proportional part is on the average room as before.
+  - With the same settings the loop answers a little sooner: it now does what the old rule did with `cold.kp` and `cold.ti` both multiplied by 1 + `cold.avg` / `cold.ti`, which is 2.4 and 660 min for `cold.kp` 2, `cold.ti` 540 min and `cold.avg` 120 min. `cold.kp` and `cold.ti` keep their defaults. For the old behaviour, make `cold.ti` shorter by `cold.avg` and `cold.kp` lower by as large a share: 1.6 and 420 min in place of 2 and 540 min, with `cold.avg` 120 min.
+  - `cold.avg` now changes the proportional part only.
+- `cold.avg` is 180 min by default (was 120). With the integral no longer on the average, a longer average does not slow it, and the proportional part follows the defrost dips less, for fewer setpoint changes and fewer of them back and forth. A device on which `cold.avg` was set keeps that value: set it to 180 for the new default.
+
 ## 2026-12-14
 
 - The heating graph shows target control's PI loop in a new group, *Setpoint wanted and given*, shown when the log has target control in it: the setpoint asked for, its integral and the setpoint the unit was given, with the proportional part (`cold.kp` times the effective target less the average room) and the unit's own room reading less the setpoint in strips below. A change of `cold.kp` or `cold.ti` is marked as one of `pid.kp` or `pid.ti` is.
