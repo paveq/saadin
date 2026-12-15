@@ -175,19 +175,29 @@ var Graph = (function () {
         m.prop = d.heatw.map(function (v, i) {
             return v == null || m.integral[i] == null ? null : v - m.integral[i];
         });
-        // Target control's PI loop: the proportional is kp (in 0.01 there) times the effective target less the
-        // average room, the integral the setpoint asked for less that. None in a log with no kp in target control.
+        // Target control's PI loop: its integral is in the heat deficit column there, in 0.001, and the proportional
+        // is the setpoint asked for less it. A log from before that has none there: then the proportional is kp (in
+        // 0.01 there) times the effective target less the average room, and the integral the setpoint asked for less
+        // that, to 0.02 or so. None in a log with no kp in target control.
+        var ci = d.deficit.map(function (v, i) {
+            return cold(i) && v != null ? v / 10 : null;
+        });
         var cp = d.kp.map(function (v, i) {
             var e = d.effective[i],
-                a = d.integral[i];
+                a = d.integral[i],
+                u = d.heattarget[i];
+            if (ci[i] != null) return u == null ? null : u - ci[i];
             return !cold(i) || v == null || e == null || a == null ? null : (v / 100) * (e - a);
         });
         m.cprop = td(cp);
         m.cint = tc(
             d.heattarget.map(function (v, i) {
-                return v == null || cp[i] == null ? null : v - cp[i];
+                return ci[i] != null ? ci[i] : v == null || cp[i] == null ? null : v - cp[i];
             })
         );
+        m.deficit = d.deficit.map(function (v, i) {
+            return cold(i) ? null : v;
+        });
         // The unit's own room less its setpoint, in target control: what the unit's thermostat acts on
         m.unitgap = td(
             d.intake.map(function (v, i) {
@@ -776,7 +786,7 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                             one: 1,
                             zero: 1,
                             wash: 1,
-                            series: [S('Heat deficit', d.deficit, C.violet)]
+                            series: [S('Heat deficit', m.deficit, C.violet)]
                         }
                     ]
                 },

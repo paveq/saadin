@@ -203,8 +203,9 @@ static void test_tuning(void)
         heatlog_add(&l, &in, now);
     }
     // Into COLD within the sample: integral the average room (°C), heat target the setpoint the PI loop asks for (°C),
-    // kp in °C per °C
+    // kp in °C per °C, and in the heat deficit the PI loop's integral (°C), finer than the rest as it moves slowly
     in.integral = 24.25;
+    in.deficit = 22.7184;
     in.kp = 2;
     in.ti = 120;
     for (int i = 0; i < HEATLOG_INTERVAL; i++, now++) {
@@ -224,6 +225,7 @@ static void test_tuning(void)
     CHECK("cold kp in 0.01", out[1].kp == 200);
     CHECK("cold ti in minutes", out[1].ti == 120);
     CHECK("cold heat target is the setpoint asked for, the last, in 0.01 °C", out[1].heattarget == 2376);
+    CHECK("cold heat deficit is the PI loop's integral, in 0.001 °C", out[1].deficit == 22718);
 }
 
 static void test_wrap(void)

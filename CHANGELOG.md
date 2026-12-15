@@ -4,6 +4,9 @@ Every user-visible change in Säädin since it was forked from upstream Faikout,
 
 ## 2026-12-17
 
+- The heating graph draws target control's integral as the controller has it, to 0.001 °C. It used to work the integral out from the setpoint asked for, the effective target and the average room, each logged to 0.01 °C, which left it about 0.02 °C of noise, as much as the integral moves in an hour. The proportional part is now the setpoint asked for less the integral, and steadier for it.
+  - The heat log has the integral in its `deficit` column while in target control, in 0.001 °C, where it had nothing. The log takes no more memory. A reader of `/graph.json` that takes `deficit` as Wh must leave it out while the state is target control.
+  - A saved log from older firmware is drawn as before.
 - Target control can follow the weather: a new setting `cold.ff`, the °C the setpoint asked for rises per °C it gets colder outside, 0 (off) by default. A colder day needs a higher setpoint, but the room shows that only hours later, so the PI loop alone ran behind a change in the weather: with a thaw the room stayed a few tenths of a degree over the target for half a day while the integral caught up. With `cold.ff` set, the integral moves with the outdoor temperature as it changes, and the room error only trims what is left.
   - It works on the outdoor temperature averaged over 3 hours. The jump of the unit's outdoor reading in a defrost does not reach it.
   - In steady weather it changes nothing. Nothing jumps when `cold.ff` is changed or at a restart, and `cold.min` and `cold.max` hold as before.

@@ -591,7 +591,7 @@ heatctl_out_t heatctl_step(heatctl_t *s, const heatctl_params_t *p, const heatct
     out.room = s->room_ok ? s->room : NAN;
     out.outdoor = outdoor;
     out.heatw = NAN;
-    out.deficit = out.heattarget = out.scale = NAN;
+    out.deficit = out.heattarget = out.scale = out.cold_i = NAN;
     out.fan = HEATCTL_FAN_LEAVE;
 
     if (!in->enabled || !in->power || !in->heat) {
@@ -849,6 +849,7 @@ heatctl_out_t heatctl_step(heatctl_t *s, const heatctl_params_t *p, const heatct
         out.fan = state_fan(s, p, p->cold_fan, &p->cold_fanmap, outdoor, now);
         out.integral = s->cold_room;
         out.heattarget = u;
+        out.cold_i = s->cold_i;
         for (int i = p->table.n - 1; i >= 0; i--)
             if (p->table.level[i].quiet == out.quiet) {
                 out.heatw = p->table.level[i].watts * table_cop(p);

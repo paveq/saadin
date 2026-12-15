@@ -625,6 +625,7 @@ static void test_cold_integral_room(void)
 {
     sim_t x;
     start(&x);
+    CHECK("no COLD integral given out of COLD", x.out.state == HEATCTL_DEMAND && isnan(x.out.cold_i));
     memset(&x.s, 0, sizeof(x.s));
     x.p.smooth = 0; // The room as read, so that the sums below are exact
     x.in.outdoor = -20;
@@ -634,6 +635,7 @@ static void test_cold_integral_room(void)
     float i = x.out.heattarget - x.p.cold_kp * (x.out.target - x.out.integral);
     CHECK("integral on the room: an hour 0.5 under adds kp x 0.5 x 1 h / ti",
           fabsf(i - 23 - 2 * 0.5f * 60 / 540) < 0.005f);
+    CHECK("COLD: the integral is given out as it is", fabsf(x.out.cold_i - 23 - 2 * 0.5f * 60 / 540) < 0.0005f);
     x.in.room = 21; // The room back at the target: the integral stops there, with the average still under
     run(&x, 3600);
     float j = x.out.heattarget - x.p.cold_kp * (x.out.target - x.out.integral);

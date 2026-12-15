@@ -182,6 +182,26 @@ function log(n, f, table) {
     check('setpoint asked for still there with no kp', near(o.asked[0], 22.9));
 }
 
+// Target control's integral in the heat deficit column, in 0.001: taken as it is, and the proportional is the setpoint
+// asked for less it. The heat deficit itself is of demand control only.
+{
+    const d = log(4, i =>
+        i == 0
+            ? { heatw: 1500, integral: 1200, kp: 900, ti: 90, effective: 2200, deficit: -42 }
+            : i == 3
+              ? { state: 'cold', kp: 200, ti: 540, effective: 2200, integral: 2150, heattarget: 2290 }
+              : { state: 'cold', kp: 200, ti: 540, effective: 2200, integral: 2193, heattarget: 2290, deficit: 22718 + i }
+    );
+    const m = G.prep(d, AT, 0);
+    check('cold integral from the heat deficit column', near(m.cint[1], 22.719) && near(m.cint[2], 22.72));
+    check('cold proportional is the setpoint asked for less it', near(m.cprop[1], 0.181) && near(m.cprop[2], 0.18));
+    check('cold PI parts worked out where the column has none', near(m.cprop[3], 1) && near(m.cint[3], 21.9));
+    check('heat deficit in demand control only', m.deficit[0] == -42 && m.deficit[1] == null && m.deficit[3] == null);
+    const f = G.prep(d, AT, 1);
+    check('cold integral from the column in Fahrenheit', near(f.cint[1], 72.8942));
+    check('cold proportional from the column in Fahrenheit is a difference', near(f.cprop[1], 0.3258));
+}
+
 // Target control: the unit's own room less its setpoint, and no heat request, which is a placeholder there
 {
     const d = log(2, i =>

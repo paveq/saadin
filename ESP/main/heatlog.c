@@ -47,7 +47,8 @@ static void keep(heatlog_t *l, uint32_t now)
         .setpoint = scaled(l->last.setpoint, 100),
         .demand = scaled(l->last.demand, 1),
         .integral = scaled(l->last.integral, pi),
-        .deficit = scaled(l->last.deficit, 1),
+        // In COLD the PI loop's integral, which moves by hundredths in an hour: in 0.001 °C, up to 32.767
+        .deficit = scaled(l->last.deficit, l->last.state == HEATCTL_COLD ? 1000 : 1),
         // In COLD a setpoint (°C), the last: a mean could take in watts from before COLD
         .heattarget = l->last.state == HEATCTL_COLD ? scaled(l->last.heattarget, pi) : scaled(mean[10], 1),
         .scale = scaled(l->last.scale, 100),

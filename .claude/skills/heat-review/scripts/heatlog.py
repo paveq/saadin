@@ -179,6 +179,10 @@ class Log(Series):
                 v = cols[k]
                 cols["cold" + k] = [x / scale if x is not None and state[i] == COLD else None for i, x in enumerate(v)]
                 cols[k] = [None if state[i] == COLD else x for i, x in enumerate(v)]
+        if "deficit" in cols:  # In target control the PI loop's integral, in 1/1000 degC: kept apart as well
+            v = cols["deficit"]
+            cols["coldi"] = [x / 1000.0 if x is not None and state[i] == COLD else None for i, x in enumerate(v)]
+            cols["deficit"] = [None if state[i] == COLD else x for i, x in enumerate(v)]
         super().__init__(name, [pulled - a for a in ago], interval, cols, parse_table(raw.get("table")),
                          raw.get("states") or ["off", "idle", "demand", "cold", "nosensor"],
                          raw.get("subs") or ["", "defrost", "hold", "rest"])
