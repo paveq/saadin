@@ -57,7 +57,7 @@ Heating starts again when the room falls below the target, after at least `idle.
 When it stays below `cold.enter` (+2 °C) outside for `cold.hold` (60 minutes), the controller stops limiting demand and lets the unit's own thermostat run it. Around freezing, where the unit defrosts often, this copes with defrosts better than demand control. The unit holds its own air intake at about the setpoint plus 2.5 °C, which leaves the room near the setpoint plus 0.5–1 °C, varying with the weather and the time of day. The controller steers the room to the target by moving the setpoint:
 
 - It averages the room over `cold.avg` (2 hours), so a single defrost barely moves the average.
-- A PI loop on the average room works out the setpoint the room needs: `cold.kp` (2) °C of setpoint for each °C the average is under the target, plus an integral that adds up the error over hours (`cold.ti`, 9 hours). A house answers a setpoint change only in small part at once and mostly over many hours, so the integral is slow, and what stays of the setpoint change is in the integral, not in the error.
+- A PI loop works out the setpoint the room needs: `cold.kp` (2) °C of setpoint for each °C the average is under the target, plus an integral that adds up how far the room itself is under the target, over hours (`cold.ti`, 9 hours). A house answers a setpoint change only in small part at once and mostly over many hours, so the integral is slow, and what stays of the setpoint change is in the integral, not in the error.
 - The setpoint follows the setpoint asked for in steps of 0.5 °C: one step once it is more than 0.35 °C away, and at least `cold.dwell` (1 hour) between steps, also after entering target control. It is one step at a time however far away the setpoint asked for is, as big setpoint jumps are reported to bring on defrost loops.
 - The setpoint stays within `cold.min`…`cold.max`. While it is held at one of them, the integral does not add up any further that way, so the setpoint comes off the limit as soon as the room turns.
 
@@ -165,7 +165,7 @@ Set these on the *Advanced* settings page, or over MQTT. While the controller is
 |`cold.exit`|+5 °C|Back to demand control above this outdoor temperature|
 |`cold.hold`|60 min|The outdoor temperature must stay past `cold.enter` or `cold.exit` this long|
 |`cold.set`|23 °C|Setpoint on entering target control. Set it near what the room needs: the room runs about 0.5–1 °C over the setpoint|
-|`cold.avg`|120 min|The room is averaged over this long. 0 takes the room as it is|
+|`cold.avg`|120 min|The room is averaged over this long for the proportional part. 0 takes the room as it is|
 |`cold.kp`|2|Setpoint change (°C) per °C the average room is below the target|
 |`cold.ti`|540 min|Integral time. 0 for no integral (P only)|
 |`cold.dwell`|60 min|Minimum time between 0.5 °C setpoint steps, and from entering target control to the first|

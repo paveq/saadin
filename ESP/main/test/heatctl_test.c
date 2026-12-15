@@ -619,6 +619,28 @@ static void test_cold_pi(void)
     CHECK("integral: setpoint stays with the error gone", x.out.setpoint == sp);
 }
 
+// COLD: the integral adds up how far the room itself is under the target, not the average room. The average keeps the
+// defrost dips out of the proportional part; under the integral it would only make it late.
+static void test_cold_integral_room(void)
+{
+    sim_t x;
+    start(&x);
+    memset(&x.s, 0, sizeof(x.s));
+    x.p.smooth = 0; // The room as read, so that the sums below are exact
+    x.in.outdoor = -20;
+    x.out = heatctl_step(&x.s, &x.p, &x.in, x.now);
+    x.in.room = 20.5; // An hour 0.5 under, with the average only part of the way there
+    run(&x, 3600);
+    float i = x.out.heattarget - x.p.cold_kp * (x.out.target - x.out.integral);
+    CHECK("integral on the room: an hour 0.5 under adds kp x 0.5 x 1 h / ti",
+          fabsf(i - 23 - 2 * 0.5f * 60 / 540) < 0.005f);
+    x.in.room = 21; // The room back at the target: the integral stops there, with the average still under
+    run(&x, 3600);
+    float j = x.out.heattarget - x.p.cold_kp * (x.out.target - x.out.integral);
+    CHECK("integral on the room: stops when the room is back, the average still under",
+          x.out.integral < x.out.target - 0.1f && fabsf(j - i) < 0.005f);
+}
+
 // COLD, long at a limit with an error the limit cannot make up: once the error turns, the setpoint comes off the
 // limit at once, as the integral did not run on while it was there
 static void test_cold_windup(void)
@@ -2118,6 +2140,7 @@ int main(void)
     test_cold_limits();
     test_cold_house();
     test_cold_pi();
+    test_cold_integral_room();
     test_cold_windup();
     test_cold_stale();
     test_cold_quiet();

@@ -801,13 +801,14 @@ heatctl_out_t heatctl_step(heatctl_t *s, const heatctl_params_t *p, const heatct
             s->setpoint = cold_clamp(p, s->setpoint);
             s->setpoint_at = now;
         }
-        // PI on the average room, in °C of setpoint. A house answers a setpoint change over hours, so the integral
+        // PI in °C of setpoint: the proportional part on the average room, the integral on the room itself, as an
+        // average under it would only make it late. A house answers a setpoint change over hours, so the integral
         // is slow and the setpoint follows the output in steps of 0.5, one per cold.dwell at most.
         float lo = cold_clamp(p, -INFINITY), hi = cold_clamp(p, INFINITY);
         double ce = isfinite(s->cold_room) ? target - s->cold_room : 0;
         double u = p->cold_kp * ce + s->cold_i;
         if (!stale && p->cold_ti > 0) { // cold.ti 0: no integral, P only
-            double di = p->cold_kp * ce * dt / p->cold_ti;
+            double di = p->cold_kp * (target - room) * dt / p->cold_ti;
             if ((di > 0 && u >= hi) || (di < 0 && u <= lo))
                 di = 0; // Anti-windup: not on past a limit, so the setpoint comes off it as soon as the error turns
             s->cold_i += di;
