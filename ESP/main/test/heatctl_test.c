@@ -52,7 +52,7 @@ static heatctl_params_t params(void)
         .cold_set = 23,
         .cold_min = 21.5,
         .cold_max = 25,
-        .cold_avg = 120 * 60,
+        .cold_avg = 180 * 60,
         .cold_kp = 2,
         .cold_ti = 540 * 60,
         .cold_dwell = 60 * 60,
@@ -592,11 +592,11 @@ static void test_cold_pi(void)
     x.in.outdoor = -20;
     x.out = heatctl_step(&x.s, &x.p, &x.in, x.now);
     x.in.room = 20.5; // A spell 0.5 under: the output is up by cold.kp x 0.5, and the setpoint follows it
-    run(&x, 12 * 3600);
+    run(&x, 18 * 3600);
     CHECK("cold.ti 0: output up by kp x error", fabsf(x.out.heattarget - 24) < 0.01f);
     CHECK("cold.ti 0: setpoint follows", NEAR(x.out.setpoint, 24));
     x.in.room = 21; // The error gone: so is the proportional action
-    run(&x, 12 * 3600);
+    run(&x, 18 * 3600);
     CHECK("cold.ti 0: output back", fabsf(x.out.heattarget - 23) < 0.01f);
     CHECK("cold.ti 0: setpoint back", NEAR(x.out.setpoint, 23));
     x.in.room = 20.9; // A lasting error too small for a step on P alone: none with cold.ti 0...

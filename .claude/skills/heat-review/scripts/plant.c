@@ -91,7 +91,7 @@ int main(int argc, char **argv)
         .cold_set = 23,
         .cold_min = 21.5,
         .cold_max = 25,
-        .cold_avg = 120 * 60,
+        .cold_avg = 180 * 60,
         .cold_kp = 2,
         .cold_ti = 540 * 60,
         .cold_dwell = 60 * 60,
