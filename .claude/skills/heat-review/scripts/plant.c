@@ -31,7 +31,7 @@ static const char *envs(const char *n, const char *d)
 
 // The controller's settings or inputs changed: give every new field its value in main() below (a setting's default
 // is in settings.def, and sim.py's SETTING_ENV passes the device's own), then put the new sizes here
-_Static_assert(sizeof(heatctl_params_t) == 444 && sizeof(heatctl_in_t) == 20,
+_Static_assert(sizeof(heatctl_params_t) == 448 && sizeof(heatctl_in_t) == 20,
                "heatctl_params_t or heatctl_in_t changed: plant.c must follow, see the comment above this line");
 
 int main(int argc, char **argv)
@@ -94,6 +94,7 @@ int main(int argc, char **argv)
         .cold_avg = 180 * 60,
         .cold_kp = 2,
         .cold_ti = 540 * 60,
+        .cold_ff = 0,
         .cold_dwell = 60 * 60,
         .cold_quiet = envf("COLD_QUIET", -5),
         .defrost_enter = 5,

@@ -674,6 +674,88 @@ static void test_cold_windup(void)
     CHECK("windup: off cold.min before the average room is past the target", !crossed && NEAR(x.out.setpoint, 22));
 }
 
+// COLD with cold.ff: the integral moves with the outdoor temperature, averaged over HEATCTL_COLD_FF_AVG, by cold.ff °C
+// of setpoint per °C, so the setpoint is on its way before the room has shown that the weather turned
+static void test_cold_feedforward(void)
+{
+    sim_t x, y;
+    start(&x);
+    memset(&x.s, 0, sizeof(x.s));
+    x.p.cold_enter = 2;
+    x.p.cold_exit = 5;
+    x.p.cold_ff = 0.15;
+    x.in.outdoor = 0; // The room at the target: all that moves the output here is the outdoor temperature
+    x.out = heatctl_step(&x.s, &x.p, &x.in, x.now);
+    run(&x, 6 * 3600);
+    CHECK("cold.ff: steady weather moves nothing",
+          x.out.state == HEATCTL_COLD && fabsf(x.out.heattarget - 23) < 0.001f && NEAR(x.out.setpoint, 23));
+    x.in.outdoor = -10;
+    run(&x, 3 * 3600);
+    CHECK("cold.ff: part of the way after the averaging time",
+          x.out.heattarget > 23 + 0.4f * 1.5f && x.out.heattarget < 23 + 0.7f * 1.5f);
+    run(&x, 21 * 3600);
+    CHECK("cold.ff: 10 colder, output up by 10 x cold.ff", fabsf(x.out.heattarget - 24.5f) < 0.01f);
+    CHECK("cold.ff: setpoint follows", NEAR(x.out.setpoint, 24.5));
+
+    // The unit's outdoor reading jumps in a defrost: nothing of that in the integral
+    float u = x.out.heattarget;
+    x.in.liquid = -20;
+    x.in.outdoor = -6;
+    run(&x, 600);
+    CHECK("cold.ff: in a defrost", x.out.sub == HEATCTL_SUB_DEFROST);
+    x.in.liquid = 35;
+    run(&x, 300);
+    x.in.outdoor = -10;
+    run(&x, 3600);
+    CHECK("cold.ff: a defrost's jump in the outdoor reading moves nothing", fabsf(x.out.heattarget - u) < 0.001f);
+
+    // No outdoor reading for a while: nothing moves, nor when it is back
+    x.in.outdoor = NAN;
+    run(&x, 2 * 3600);
+    x.in.outdoor = -10;
+    run(&x, 3600);
+    CHECK("cold.ff: outdoor unknown moves nothing", fabsf(x.out.heattarget - u) < 0.001f);
+
+    // cold.ff changed: no jump, only what the outdoor temperature does from then on counts
+    x.p.cold_ff = 0.3;
+    run(&x, 3600);
+    CHECK("cold.ff: changing it moves nothing", fabsf(x.out.heattarget - u) < 0.001f);
+    x.p.cold_ff = 0.15;
+
+    x.in.outdoor = 0;
+    run(&x, 24 * 3600);
+    CHECK("cold.ff: and back with the weather", fabsf(x.out.heattarget - 23) < 0.01f && NEAR(x.out.setpoint, 23));
+
+    // More cold than cold.max has room for: the integral stops at cold.max, and is off it as soon as it warms
+    x.in.outdoor = -30;
+    run(&x, 24 * 3600);
+    CHECK("cold.ff: stops at cold.max", fabsf(x.out.heattarget - 25) < 0.001f && NEAR(x.out.setpoint, 25));
+    x.in.outdoor = -26;
+    run(&x, 24 * 3600);
+    CHECK("cold.ff: off cold.max by what it warmed", fabsf(x.out.heattarget - 24.4f) < 0.01f);
+
+    // In steady weather the loop is as without cold.ff, room error and all
+    start(&x);
+    memset(&x.s, 0, sizeof(x.s));
+    x.p.cold_ff = 0.15;
+    x.in.outdoor = -20;
+    y = x;
+    y.p.cold_ff = 0;
+    x.out = heatctl_step(&x.s, &x.p, &x.in, x.now);
+    y.out = heatctl_step(&y.s, &y.p, &y.in, y.now);
+    x.in.room = y.in.room = 20.5;
+    run(&x, 6 * 3600);
+    run(&y, 6 * 3600);
+    CHECK("cold.ff: steady weather, the loop as without it",
+          x.out.heattarget == y.out.heattarget && x.out.setpoint == y.out.setpoint && x.out.setpoint > 23);
+
+    // The two add up: a room under the target and colder weather both raise the output
+    x.in.outdoor = y.in.outdoor = -30;
+    run(&x, 24 * 3600);
+    run(&y, 24 * 3600);
+    CHECK("cold.ff: adds to what the room error asks for", x.out.heattarget > y.out.heattarget + 0.5f);
+}
+
 // COLD on a stale reading: no step, and the average and the PI loop stand still
 static void test_cold_stale(void)
 {
@@ -1828,6 +1910,35 @@ static void test_keep_cold(void)
     CHECK("resume cold, warm: DEMAND after cold.hold", t == 900);
 }
 
+// COLD with cold.ff over a restart: what the outdoor temperature has moved is in the kept integral, and the outdoor
+// average starts again at the outdoor temperature, so nothing is given twice
+static void test_keep_cold_feedforward(void)
+{
+    sim_t x;
+    start(&x);
+    memset(&x.s, 0, sizeof(x.s));
+    x.p.cold_enter = 2;
+    x.p.cold_exit = 5;
+    x.p.cold_ff = 0.15;
+    x.in.outdoor = 0;
+    x.out = heatctl_step(&x.s, &x.p, &x.in, x.now);
+    run(&x, 3600);
+    x.in.outdoor = -10;
+    run(&x, 24 * 3600);
+    float u = x.out.heattarget;
+    CHECK("keep cold.ff: moved by the outdoor temperature", fabsf(u - 24.5f) < 0.01f);
+    heatctl_keep_t k = keep(&x);
+    reboot(&x, &k, CLOCK + 60);
+    run(&x, 1);
+    CHECK("resume cold.ff: output kept",
+          x.out.state == HEATCTL_COLD && x.out.resumed && fabsf(x.out.heattarget - u) < 0.001f);
+    run(&x, 6 * 3600);
+    CHECK("resume cold.ff: and stays in steady weather", fabsf(x.out.heattarget - u) < 0.001f);
+    x.in.outdoor = -12;
+    run(&x, 24 * 3600);
+    CHECK("resume cold.ff: follows the outdoor temperature from there", fabsf(x.out.heattarget - u - 0.3f) < 0.01f);
+}
+
 static void test_keep_idle(void)
 {
     sim_t x;
@@ -2142,6 +2253,7 @@ int main(void)
     test_cold_pi();
     test_cold_integral_room();
     test_cold_windup();
+    test_cold_feedforward();
     test_cold_stale();
     test_cold_quiet();
     test_defrost();
@@ -2188,6 +2300,7 @@ int main(void)
     test_fan_by_outdoor();
     test_keep_demand();
     test_keep_cold();
+    test_keep_cold_feedforward();
     test_keep_idle();
     test_keep_rest();
     test_keep_nosensor();

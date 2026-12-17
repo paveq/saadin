@@ -350,6 +350,7 @@ static void enter_cold(heatctl_t *s, const heatctl_params_t *p, heatctl_out_t *o
     s->cold_room = s->room_ok ? s->room : NAN; // The average starts at the room
     s->setpoint = round_half(cold_clamp(p, p->cold_set));
     s->cold_i = s->setpoint; // The PI loop starts where the setpoint does
+    s->cold_out = NAN;       // The outdoor average starts at the outdoor temperature
     s->setpoint_at = now;    // The first step comes cold.dwell after entering at the soonest
 }
 
@@ -499,6 +500,7 @@ static void keep_resume(heatctl_t *s, heatctl_out_t *out, uint32_t now, int leve
         enter(s, out, now, HEATCTL_COLD, HEATCTL_SUB_NONE);
         s->cold_room = k->cold_room;
         s->cold_i = k->cold_i;
+        s->cold_out = NAN; // What the outdoor temperature has moved is in the integral: the average starts anew
         s->setpoint = k->setpoint;
         s->setpoint_at = now;
         reason(out, "resumed after restart, setpoint %.1f, average room %.2f, integral %.2f", k->setpoint, k->cold_room,
@@ -812,6 +814,19 @@ heatctl_out_t heatctl_step(heatctl_t *s, const heatctl_params_t *p, const heatct
             if ((di > 0 && u >= hi) || (di < 0 && u <= lo))
                 di = 0; // Anti-windup: not on past a limit, so the setpoint comes off it as soon as the error turns
             s->cold_i += di;
+        }
+        // Feed-forward: the integral moves with the outdoor temperature, cold.ff °C of setpoint per °C, as a colder
+        // day needs a higher setpoint and the room shows it only hours later. On a slow average of the outdoor
+        // temperature (which is smoothed, and frozen through a defrost, already), and as steps of the integral, so
+        // that nothing jumps at a restart or when cold.ff is changed.
+        if (isfinite(outdoor)) {
+            double was = s->cold_out;
+            if (!isfinite(was))
+                s->cold_out = outdoor;
+            else {
+                s->cold_out += (outdoor - was) * dt / (HEATCTL_COLD_FF_AVG + dt);
+                s->cold_i -= p->cold_ff * (s->cold_out - was);
+            }
         }
         if (s->cold_i < lo || s->cold_i > hi)
             s->cold_i = cold_clamp(p, s->cold_i); // Within the limits, also when one moves
