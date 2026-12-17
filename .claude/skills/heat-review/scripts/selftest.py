@@ -256,6 +256,19 @@ def test_kp_and_ti_are_read_by_the_control_in_use(d):
     assert (got.get("pid.kp"), got.get("pid.ti"), got.get("cold.kp"), got.get("cold.ti")) == (900, 90, 2, 540), got
 
 
+def test_cold_integral_is_read_from_the_deficit_column(d):
+    """In target control the deficit column holds the PI loop's integral in 1/1000 degC: the loader moves it to
+    `coldi` and leaves the deficit to demand control"""
+    raw = make_raw(4)
+    n = len(raw["ago"])
+    cold = [i >= n // 2 for i in range(n)]
+    raw["state"] = [3 if c else heatlog.DEMAND for c in cold]
+    raw["deficit"] = [22718 if c else -42 for c in cold]
+    s = heatlog.Log(os.path.join(d, save_log(d, raw)))
+    assert s.col("coldi")[0] is None and abs(s.col("coldi")[-1] - 22.718) < 1e-9, (s.col("coldi")[0], s.col("coldi")[-1])
+    assert s.col("deficit")[0] == -42 and s.col("deficit")[-1] is None, (s.col("deficit")[0], s.col("deficit")[-1])
+
+
 def test_weather_reply_is_read(d):
     rows = weather.parse_reply(FMI_REPLY)
     at = calendar.timegm((2026, 11, 15, 2, 0, 0))

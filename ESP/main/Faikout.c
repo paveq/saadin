@@ -3674,8 +3674,8 @@ static void heatctl_tick(uint32_t now)
         .intake = intake,
         .heatout = in.heatout,
         .integral = pi || cold ? o.integral : NAN, // In COLD the average room
-        .deficit = o.deficit,
-        .heattarget = o.heattarget, // In COLD the setpoint the PI loop asks for
+        .deficit = cold ? o.cold_i : o.deficit,    // In COLD the PI loop's integral
+        .heattarget = o.heattarget,                // In COLD the setpoint the PI loop asks for
         .scale = o.scale,
         .kp = pi     ? p.kp
               : cold ? p.cold_kp

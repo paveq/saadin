@@ -22,6 +22,7 @@ fix this file.
 | `integral`, `heattarget` in target control | While `state` is cold, `integral` is the room averaged over `cold.avg` and `heattarget` the setpoint its PI loop asks for, before the 0.5 °C steps and `cold.min`/`cold.max`; both in 1/100 °C, which the loader leaves as they are |
 | `kp`, `ti` | `pid.kp` (W of heat per °C) and `pid.ti` (min) while `state` is demand; while it is cold, `cold.kp` and `cold.ti`, which the loader moves to `coldkp` (in °C of setpoint per °C, from 1/100) and `coldti`. Logs from firmware before 2026-12-14 have neither in target control |
 | `deficit` | Running total of target minus estimated output, Wh. Demand steps to keep it near zero. It has no time window and never fades |
+| `deficit` in target control | While `state` is cold, the PI loop's integral in 1/1000 °C of setpoint, which the loader moves to `coldi` (in °C). Logs from firmware before 2026-12-15 have nothing there: take the integral as `heattarget` less `coldkp` x (`effective` - `integral`), good to about 0.02 |
 | `heatout` | Estimated heat output: air flow at the fan speed (`fan.flow`) warmed from intake to liquid temperature. An estimate, never checked against a meter |
 | `scale` | The one learnt figure for heat per watt of `demand.table`, smoothed over 30 min at the level in use |
 | `demand`, `quiet` | The level sent. `100` with quiet outdoor is "100q"; plain `100` has quiet off |

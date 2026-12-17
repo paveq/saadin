@@ -136,6 +136,7 @@ typedef struct {
     float heattarget;   // Heat target (W): the heat request and the making up for defrosts; in COLD the setpoint
                         // the PI loop asks for (°C), before the 0.5 steps and the limits; NAN when not in use
     float scale;        // Heat taken per watt of the demand table (W per W), NAN when not in use
+    float cold_i;       // COLD: the PI loop's integral (°C of setpoint), NAN in other states
     float room;         // Smoothed room temperature, NAN if none
     float outdoor;      // Smoothed outdoor temperature, NAN if unknown
     uint8_t changed;    // State or sub-state changed in this step
