@@ -2,6 +2,13 @@
 
 Every user-visible change in Säädin since it was forked from upstream Faikout, newest first. As required by GPL-3.0 §5(a), this is the dated record of how Säädin differs from Faikout. [README.md](README.md#changes-from-faikout) has a summary.
 
+## 2026-12-17
+
+- Target control can follow the weather: a new setting `cold.ff`, the °C the setpoint asked for rises per °C it gets colder outside, 0 (off) by default. A colder day needs a higher setpoint, but the room shows that only hours later, so the PI loop alone ran behind a change in the weather: with a thaw the room stayed a few tenths of a degree over the target for half a day while the integral caught up. With `cold.ff` set, the integral moves with the outdoor temperature as it changes, and the room error only trims what is left.
+  - It works on the outdoor temperature averaged over 3 hours. The jump of the unit's outdoor reading in a defrost does not reach it.
+  - In steady weather it changes nothing. Nothing jumps when `cold.ff` is changed or at a restart, and `cold.min` and `cold.max` hold as before.
+  - A value to start from is 0.15. The slope of *Integral by outdoor temperature* on the graph page shows what a house asks for.
+
 ## 2026-12-15
 
 - Target control's integral adds up how far the room itself is under the target, not the average room. The average (`cold.avg`) is there to keep the defrost dips out of the proportional part; under the integral, which averages by adding up, it only made the integral `cold.avg` late. The proportional part is on the average room as before.

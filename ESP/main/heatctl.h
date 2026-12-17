@@ -14,6 +14,7 @@
 #define HEATCTL_SCALE_SMOOTH 1800   // Smoothing of the heat the unit gives per watt of the demand table (s)
 #define HEATCTL_QUIET_HYST 0.5      // COLD: quiet outdoor back on this far above cold.quiet (°C)
 #define HEATCTL_COLD_HYST 0.35      // COLD: a 0.5 setpoint step once the PI output is further than this from it (°C)
+#define HEATCTL_COLD_FF_AVG 10800   // COLD: the outdoor temperature is averaged over this long for cold.ff (s)
 #define HEATCTL_FAN_LEAVE (-1)      // Fan: leave alone
 #define HEATCTL_FAN_MAP (-2)        // Fan: by outdoor temperature, from the state's fan map
 
@@ -91,6 +92,7 @@ typedef struct {
     uint32_t cold_avg;   // Room averaged over this long (s), 0 for none
     float cold_kp;       // °C of setpoint per °C the average room is under the target
     float cold_ti;       // Integral time (s), 0 for none
+    float cold_ff;       // °C of setpoint per °C the average outdoor temperature falls, 0 for none
     uint32_t cold_dwell; // Minimum time between setpoint steps (s)
     float cold_quiet;    // Quiet outdoor on in COLD while outdoor is at or above this, off below it (°C)
     // DEFROST
@@ -187,6 +189,7 @@ typedef struct {
     double cold_room;          // COLD average room (°C), NAN until there is a reading; double, as a float stops
                                // moving at about 0.01 °C off with a step of a second in hours
     double cold_i;             // COLD integral (°C of setpoint), double as cold_room is
+    double cold_out;           // COLD average outdoor temperature (°C) for cold.ff, NAN until there is a reading
     float heatw;               // Last heat request (W of heat)
     int level;                 // Current level (DEMAND)
     uint32_t level_at;         // Time of the last demand change
