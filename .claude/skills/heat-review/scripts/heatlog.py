@@ -183,6 +183,10 @@ class Log(Series):
             v = cols["deficit"]
             cols["coldi"] = [x / 1000.0 if x is not None and state[i] == COLD else None for i, x in enumerate(v)]
             cols["deficit"] = [None if state[i] == COLD else x for i, x in enumerate(v)]
+        if "scale" in cols:  # In target control what cold.ff has moved the integral by, in 1/1000 degC (1/100 above)
+            v = cols["scale"]
+            cols["coldff"] = [x / 10.0 if x is not None and state[i] == COLD else None for i, x in enumerate(v)]
+            cols["scale"] = [None if state[i] == COLD else x for i, x in enumerate(v)]
         super().__init__(name, [pulled - a for a in ago], interval, cols, parse_table(raw.get("table")),
                          raw.get("states") or ["off", "idle", "demand", "cold", "nosensor"],
                          raw.get("subs") or ["", "defrost", "hold", "rest"])

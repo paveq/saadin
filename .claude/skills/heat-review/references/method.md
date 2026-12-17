@@ -25,6 +25,7 @@ fix this file.
 | `deficit` in target control | While `state` is cold, the PI loop's integral in 1/1000 °C of setpoint, which the loader moves to `coldi` (in °C). Logs from firmware before 2026-12-15 have nothing there: take the integral as `heattarget` less `coldkp` x (`effective` - `integral`), good to about 0.02 |
 | `heatout` | Estimated heat output: air flow at the fan speed (`fan.flow`) warmed from intake to liquid temperature. An estimate, never checked against a meter |
 | `scale` | The one learnt figure for heat per watt of `demand.table`, smoothed over 30 min at the level in use |
+| `scale` in target control | While `state` is cold, what `cold.ff` has moved the PI loop's integral by since target control began or the restart, in 1/1000 °C of setpoint, which the loader moves to `coldff` (in °C). `coldi` less `coldff` is the part the room error has moved; it stays level through a change of weather when `cold.ff` is right. Logs from firmware before 2026-12-17 have nothing there |
 | `demand`, `quiet` | The level sent. `100` with quiet outdoor is "100q"; plain `100` has quiet off |
 | `sub` | `defrost` (liquid below `defrost.enter`), `hold` (the minutes after), `rest` |
 

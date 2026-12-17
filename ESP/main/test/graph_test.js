@@ -471,5 +471,78 @@ function log(n, f, table) {
     check('merge: samples the device no longer holds are left out', b.room.join() == '2003,3000,3001' && b.seq == 103);
 }
 
+// The outdoor temperature drawn is the controller's: averaged over half an hour, and held through a defrost and the
+// hold after it, when the unit's reading jumps
+{
+    const m = G.prep(
+        log(480, i => ({
+            state: 'cold',
+            outdoor: i >= 120 && i < 160 ? -200 : -500,
+            sub: i >= 120 && i < 140 ? 'defrost' : i >= 140 && i < 160 ? 'hold' : ''
+        })),
+        AT,
+        0
+    );
+    check('outdoor: starts at the reading', m.outs[0] == -5);
+    check('outdoor: held through a defrost and its hold', m.outs[139] == -5 && m.outs[159] == -5 && m.outs[479] == -5);
+    check('outdoor: the reading is kept beside it', m.outdoor[130] == -2);
+    const s = G.prep(
+        log(480, i => ({ outdoor: i < 120 ? 0 : -1000 })),
+        AT,
+        0
+    );
+    check(
+        'outdoor: averaged over half an hour',
+        s.outs[119] == 0 && near(s.outs[239], -10 * (1 - Math.pow(1 - 15 / 1815, 120)), 1e-9) && s.outs[479] < -9.4
+    );
+    const g = G.prep(
+        log(40, i => (i < 5 || (i >= 20 && i < 30) ? {} : { outdoor: i < 20 ? -300 : -900 })),
+        AT,
+        0
+    );
+    check('outdoor: none before the first reading', g.outs[4] == null && g.outs[5] == -3);
+    check('outdoor: held while there is no reading', g.outs[25] == -3 && g.outs[30] < -3);
+    check('outdoor in Fahrenheit', G.prep(m.d, AT, 1).outs[0] == 23);
+}
+
+// Target control with cold.ff: the scale column has what the feed-forward has moved the integral by, in 0.001
+{
+    const m = G.prep(
+        log(4, i => ({ state: i < 3 ? 'cold' : 'demand', scale: i < 3 ? -1500 + i * 250 : 300 })),
+        AT,
+        0
+    );
+    check(
+        'feed-forward: the scale column in target control',
+        near(m.cff[0], -1.5) && near(m.cff[2], -1) && m.cff[3] == null
+    );
+    check('feed-forward: no heat per watt in target control', m.scale[0] == null && near(m.scale[3], 3));
+    check('feed-forward in Fahrenheit is a difference', near(G.prep(m.d, AT, 1).cff[0], -2.7));
+    const z = G.prep(
+        log(4, () => ({ state: 'cold', scale: 0 })),
+        AT,
+        0
+    );
+    check('feed-forward: none drawn when it has moved nothing', z.cff.every(v => v == null));
+}
+
+// The line through the hours of integral by outdoor temperature: its slope is what cold.ff should be
+{
+    const pts = [];
+    for (let i = 0; i < 24; i++) {
+        const o = -10 + i * 0.5;
+        pts.push({ outdoor: o, integral: 23 - 0.15 * o + (i % 2 ? 0.01 : -0.01) });
+    }
+    const f = G.integralSlope(pts, 3);
+    check('slope: least squares over the hours', f && near(f.slope, -0.15, 0.002) && f.n == 24);
+    check(
+        'slope: the line over the range of the hours',
+        f && f.lo == -10 && f.hi == 1.5 && near(f.a - f.b, 0.15 * 11.5, 0.02)
+    );
+    check('slope: none with fewer than 12 hours', G.integralSlope(pts.slice(0, 11), 3) == null);
+    check('slope: none over a narrow range of outdoor temperature', G.integralSlope(pts.slice(0, 12), 6) == null);
+    check('slope: none without hours', G.integralSlope([], 3) == null);
+}
+
 console.log(passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);
