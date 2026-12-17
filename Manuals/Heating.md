@@ -126,6 +126,7 @@ Set these on the *Advanced* settings page, or over MQTT. While the controller is
 |`auto.e`|off|Heating control on|
 |`auto.t`|not set|Target room temperature, °C|
 |`auto.curve`|empty|Target offset by outdoor temperature, see [Target curve](#target-curve)|
+|`auto.curveon`|on|The target curve is in use. Off keeps `auto.curve` and uses no offset|
 |`fan.flow`|see [Heat output and COP](#heat-output-and-cop)|Air flow by indoor fan speed, for the heat output estimate on the graph|
 |`auto.b`|empty|BLE sensor to use for the room temperature|
 |`auto.stale`|1800 s|No room reading for this long hands over to the unit's thermostat|
@@ -205,6 +206,8 @@ The watts are the power one unit drew at each level. Up to 95% they follow about
 ### Target curve
 
 `auto.curve` raises or lowers the target with the outdoor temperature. It is a list of `outdoor:offset` points, for example `-25:1.0,-10:0.5,0:0`: 1 °C warmer at −25 °C outside, 0.5 °C at −10 °C, and no change at 0 °C and above. Between points the offset is interpolated linearly. Beyond the ends it stays at the end value. The outdoor temperature is smoothed over 30 minutes.
+
+`auto.curveon` switches the curve off and on without losing its points: it is *Target curve* on the main settings page, and the points are *Target curve points* below it while it is on. Off, the target is `auto.t` as it is.
 
 The web status line shows the curve offset to 0.01 °C, for example "target 21.3 (curve +0.30)". It is left out when the offset is 0. An invalid curve is reported on `error/GuestAC/heatctl` and no offset is used.
 

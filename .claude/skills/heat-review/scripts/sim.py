@@ -85,7 +85,10 @@ def plant_env(m, outdoor):
 
 def device_env():
     device = heatlog.read_json(os.path.join(heatlog.logdir(), "device.json"), {}) or {}
-    env = {SETTING_ENV[k]: v for k, v in (device.get("settings") or {}).items() if k in SETTING_ENV}
+    settings = device.get("settings") or {}
+    env = {SETTING_ENV[k]: v for k, v in settings.items() if k in SETTING_ENV}
+    if not settings.get("auto.curveon", 1):  # Switched off; firmware without the switch always has the curve on
+        env.pop("CURVE", None)
     if not env.get("TARGET") and device.get("target"):
         # No auto.t on record, only the effective target at the last pull: the curve's offset is in that already
         env["TARGET"] = device["target"]

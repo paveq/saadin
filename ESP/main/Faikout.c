@@ -3444,7 +3444,9 @@ void revk_web_extra(httpd_req_t *req, int page)
     if (bleenable)
         settings_autob(req);
     if (autoe) {
-        revk_web_setting(req, "Target curve", "autocurve");
+        revk_web_setting(req, "Target curve", "autocurveon");
+        if (autocurveon)
+            revk_web_setting(req, "Target curve points", "autocurve");
         revk_web_setting(req, "Demand table", "demandtable");
         revk_web_setting(req, "Heat per watt of the demand table", "demandcop");
         revk_web_setting(req, "Air flow by fan speed", "fanflow");
@@ -3515,9 +3517,10 @@ static void heatctl_settings(heatctl_params_t *p)
             revk_error("heatctl", &j);
         }
     }
-    if (!curve || strcmp(curve, autocurve ?: "")) {
+    const char *points = autocurveon && autocurve ? autocurve : ""; // Switched off is no curve
+    if (!curve || strcmp(curve, points)) {
         free(curve);
-        curve = strdup(autocurve ?: "");
+        curve = strdup(points);
         const char *e = heatctl_parse_curve(&p->curve, curve);
         if (e) {
             ESP_LOGE(TAG, "heatctl: auto.curve \"%s\": %s, using no offset", curve, e);

@@ -82,6 +82,7 @@ s	auto.b				.live					// BLE sensor ID
 bit	auto.e				.live					// Heating control on (heat mode only)
 u16	auto.t				.live	.decimal=1 .unit="℃"		// Heating control target room temperature
 s	auto.curve			.live					// Target offset by outdoor temperature, outdoor:offset,... e.g. -25:1.0,-10:0.5,0:0
+bit	auto.curveon	1		.live					// Target offset by outdoor temperature (auto.curve) in use
 s	fan.flow	"0:0,510:342,570:426,660:534,750:636,940:828,1120:1104,1400:1380"	.live				// Air flow by indoor fan speed for the heat output estimate, rpm:m3/h,... (blank for no estimate)
 u8	fan.hold	60		.live	.unit="min"			// A fan set by outdoor temperature is kept for this long at least
 u16	auto.stale	1800		.live	.unit="s"			// No room reading for this long falls back to the unit's own thermostat
