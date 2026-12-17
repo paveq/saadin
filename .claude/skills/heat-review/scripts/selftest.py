@@ -194,6 +194,7 @@ SETTINGS_PAGE = """<tr><td><tt><b>pid</b>kp<i></i></tt></td><td nowrap><input id
  onchange="this.name='pidkp';" value="1200" autocapitalize='off' placeholder="" style="text-align:right" size=10></td></tr>
 <input id="idleover" name="_idleover" onchange="this.name='idleover';" value="0.4" size=10>
 <input id="autocurve" name="_autocurve" onchange="this.name='autocurve';" value="-20:1.0,0:0" size=40>
+<input type=checkbox id="autocurveon" name="_autocurveon" onchange="this.name='autocurveon';settings.__autocurveon.name='autocurveon';" checked>
 <input id="idlefanmap" name="_idlefanmap" onchange="this.name='idlefanmap';" value="" size=40>
 <input type=checkbox id="demandfull" name="_demandfull" onchange="this.name='demandfull';settings.__demandfull.name='demandfull';" checked>
 <input type=checkbox id="defrostwatchdog" name="_defrostwatchdog" onchange="this.name='defrostwatchdog';">
@@ -203,8 +204,8 @@ SETTINGS_PAGE = """<tr><td><tt><b>pid</b>kp<i></i></tt></td><td nowrap><input id
 
 def test_settings_are_read_from_the_devices_page(d):
     got = pull.heating_settings(SETTINGS_PAGE)
-    assert got == {"pid.kp": 1200, "idle.over": 0.4, "auto.curve": "-20:1.0,0:0", "idle.fanmap": "", "demand.full": 1,
-                   "defrost.watchdog": 0, "demand.fan": "Outdoor"}, got
+    assert got == {"pid.kp": 1200, "idle.over": 0.4, "auto.curve": "-20:1.0,0:0", "auto.curveon": 1, "idle.fanmap": "",
+                   "demand.full": 1, "defrost.watchdog": 0, "demand.fan": "Outdoor"}, got
     assert pull.heating_settings("<input name=password size=40 type=password autofocus>") == {}
 
 
@@ -219,6 +220,10 @@ def test_plant_runs_on_the_settings_on_record(d):
     heatlog.write_json(path, {"settings": {"auto.curve": "-20:1.0,0:0"}, "target": 22.0})
     env = sim.device_env()
     assert env["TARGET"] == 22.0 and "CURVE" not in env, env
+    # A curve that is switched off (auto.curveon) is kept on the device, and moves no target
+    heatlog.write_json(path, {"settings": {"auto.t": 21.5, "auto.curve": "-20:1.0,0:0", "auto.curveon": 0}})
+    env = sim.device_env()
+    assert env["TARGET"] == 21.5 and "CURVE" not in env, env
 
 
 def test_plant_follows_the_target_curve(d):

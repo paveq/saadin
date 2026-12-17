@@ -163,7 +163,8 @@ with the change behind an `#ifdef`. Builds are cached in `graph-logs/.build/`.
 
 The plant's controller runs on the device's own settings: `pull.py` reads them from the device into `device.json`,
 and `sim.py` passes on those that do something in the plant (`SETTING_ENV` there), the target and its curve
-(`auto.t`, `auto.curve`) among them, so the target moves with the weather of a scenario as it does on the device. A
+(`auto.t`, `auto.curve`) among them, so the target moves with the weather of a scenario as it does on the device; a
+curve switched off with `auto.curveon` is left out. A
 variant overrides them, and nothing comes from the shell's environment. A setting that `device.json` lacks is at the
 firmware's default, and `demand.start` is always the plant's own (see `plant.c`). In `compare` the target is the
 one set in each stretch of the log; the other settings are those of the last pull, so a setting changed since the

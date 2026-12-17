@@ -27,7 +27,7 @@ import report  # noqa: E402
 # The settings the heating controller runs on (heatctl_settings() in Faikout.c) and those behind the heat estimate,
 # as the settings page names its fields (the setting's name without the dot). A new heating setting goes here
 PAGE_SETTINGS = {f.replace(".", ""): f for f in (
-    "auto.e", "auto.t", "auto.curve", "auto.stale", "auto.smooth",
+    "auto.e", "auto.t", "auto.curve", "auto.curveon", "auto.stale", "auto.smooth",
     "demand.set", "demand.table", "demand.cop", "demand.full", "demand.start", "demand.rate", "demand.minrun",
     "demand.fan", "demand.fanmap", "pid.kp", "pid.ti",
     "idle.temp", "idle.over", "idle.under", "idle.min", "idle.fan", "idle.fanmap",

@@ -4,6 +4,7 @@ Every user-visible change in Säädin since it was forked from upstream Faikout,
 
 ## 2026-12-17
 
+- The target curve can be switched off and on: a new setting `auto.curveon`, on by default, which is the *Target curve* switch on the main settings page. Off, the target is `auto.t` with no offset by outdoor temperature, and the points in `auto.curve` are kept for when it is switched on again. The points are now *Target curve points*, shown while the switch is on.
 - The heating graph shows what `cold.ff` does, and helps to set it.
   - A new strip, *Feed-forward*, under *Proportional* in *Setpoint wanted and given*: what the outdoor temperature has moved target control's integral by, since target control began or the device restarted. It is there only when `cold.ff` has moved something. The heat log has it in its `scale` column while in target control, in 0.001 °C, where it had nothing; a reader of `/graph.json` that took `scale` for heat per watt in every state must leave it out in target control.
   - *Integral by outdoor temperature* draws the line that fits its dots best, once there are 12 hours or more over 3 °C or more of weather, and names the slope in °C of setpoint per °C colder, a figure for `cold.ff`: a slope above `cold.ff` says raise it, one below says lower it. After a quick change in the weather it lies between `cold.ff` and what the house asks for, so with `cold.ff` at 0 it reads low.
