@@ -137,6 +137,8 @@ typedef struct {
                         // the PI loop asks for (°C), before the 0.5 steps and the limits; NAN when not in use
     float scale;        // Heat taken per watt of the demand table (W per W), NAN when not in use
     float cold_i;       // COLD: the PI loop's integral (°C of setpoint), NAN in other states
+    float cold_ffsum;   // COLD: what cold.ff has moved the integral by since COLD began or the restart (°C of
+                        // setpoint), NAN in other states
     float room;         // Smoothed room temperature, NAN if none
     float outdoor;      // Smoothed outdoor temperature, NAN if unknown
     uint8_t changed;    // State or sub-state changed in this step
@@ -191,6 +193,7 @@ typedef struct {
                                // moving at about 0.01 °C off with a step of a second in hours
     double cold_i;             // COLD integral (°C of setpoint), double as cold_room is
     double cold_out;           // COLD average outdoor temperature (°C) for cold.ff, NAN until there is a reading
+    double cold_ffsum;         // What cold.ff has moved cold_i by since COLD began or the restart (°C of setpoint)
     float heatw;               // Last heat request (W of heat)
     int level;                 // Current level (DEMAND)
     uint32_t level_at;         // Time of the last demand change

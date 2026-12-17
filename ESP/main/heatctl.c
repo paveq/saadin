@@ -351,7 +351,8 @@ static void enter_cold(heatctl_t *s, const heatctl_params_t *p, heatctl_out_t *o
     s->setpoint = round_half(cold_clamp(p, p->cold_set));
     s->cold_i = s->setpoint; // The PI loop starts where the setpoint does
     s->cold_out = NAN;       // The outdoor average starts at the outdoor temperature
-    s->setpoint_at = now;    // The first step comes cold.dwell after entering at the soonest
+    s->cold_ffsum = 0;
+    s->setpoint_at = now; // The first step comes cold.dwell after entering at the soonest
 }
 
 // Track how long a condition has held
@@ -501,6 +502,7 @@ static void keep_resume(heatctl_t *s, heatctl_out_t *out, uint32_t now, int leve
         s->cold_room = k->cold_room;
         s->cold_i = k->cold_i;
         s->cold_out = NAN; // What the outdoor temperature has moved is in the integral: the average starts anew
+        s->cold_ffsum = 0;
         s->setpoint = k->setpoint;
         s->setpoint_at = now;
         reason(out, "resumed after restart, setpoint %.1f, average room %.2f, integral %.2f", k->setpoint, k->cold_room,
@@ -591,7 +593,7 @@ heatctl_out_t heatctl_step(heatctl_t *s, const heatctl_params_t *p, const heatct
     out.room = s->room_ok ? s->room : NAN;
     out.outdoor = outdoor;
     out.heatw = NAN;
-    out.deficit = out.heattarget = out.scale = out.cold_i = NAN;
+    out.deficit = out.heattarget = out.scale = out.cold_i = out.cold_ffsum = NAN;
     out.fan = HEATCTL_FAN_LEAVE;
 
     if (!in->enabled || !in->power || !in->heat) {
@@ -819,17 +821,22 @@ heatctl_out_t heatctl_step(heatctl_t *s, const heatctl_params_t *p, const heatct
         // day needs a higher setpoint and the room shows it only hours later. On a slow average of the outdoor
         // temperature (which is smoothed, and frozen through a defrost, already), and as steps of the integral, so
         // that nothing jumps at a restart or when cold.ff is changed.
+        double ff = 0, before = s->cold_i;
         if (isfinite(outdoor)) {
             double was = s->cold_out;
             if (!isfinite(was))
                 s->cold_out = outdoor;
             else {
                 s->cold_out += (outdoor - was) * dt / (HEATCTL_COLD_FF_AVG + dt);
-                s->cold_i -= p->cold_ff * (s->cold_out - was);
+                ff = -p->cold_ff * (s->cold_out - was);
+                s->cold_i += ff;
             }
         }
         if (s->cold_i < lo || s->cold_i > hi)
             s->cold_i = cold_clamp(p, s->cold_i); // Within the limits, also when one moves
+        // What the feed-forward has moved the integral by, for the log: its steps, less what a limit took of them
+        double got = s->cold_i - before;
+        s->cold_ffsum += ff > 0 ? fmin(fmax(got, 0), ff) : fmax(fmin(got, 0), ff);
         u = p->cold_kp * ce + s->cold_i;
         float want = cold_clamp(p, u);
         if (!stale && s->sub != HEATCTL_SUB_DEFROST && isfinite(s->cold_room) &&
@@ -850,6 +857,7 @@ heatctl_out_t heatctl_step(heatctl_t *s, const heatctl_params_t *p, const heatct
         out.integral = s->cold_room;
         out.heattarget = u;
         out.cold_i = s->cold_i;
+        out.cold_ffsum = s->cold_ffsum;
         for (int i = p->table.n - 1; i >= 0; i--)
             if (p->table.level[i].quiet == out.quiet) {
                 out.heatw = p->table.level[i].watts * table_cop(p);

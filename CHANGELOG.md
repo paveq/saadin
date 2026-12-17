@@ -4,6 +4,10 @@ Every user-visible change in Säädin since it was forked from upstream Faikout,
 
 ## 2026-12-17
 
+- The heating graph shows what `cold.ff` does, and helps to set it.
+  - A new strip, *Feed-forward*, under *Proportional* in *Setpoint wanted and given*: what the outdoor temperature has moved target control's integral by, since target control began or the device restarted. It is there only when `cold.ff` has moved something. The heat log has it in its `scale` column while in target control, in 0.001 °C, where it had nothing; a reader of `/graph.json` that took `scale` for heat per watt in every state must leave it out in target control.
+  - *Integral by outdoor temperature* draws the line that fits its dots best, once there are 12 hours or more over 3 °C or more of weather, and names the slope in °C of setpoint per °C colder, a figure for `cold.ff`: a slope above `cold.ff` says raise it, one below says lower it. After a quick change in the weather it lies between `cold.ff` and what the house asks for, so with `cold.ff` at 0 it reads low.
+  - The Outdoor strip draws the outdoor temperature the controller acts on, which is the unit's reading averaged over half an hour and held through a defrost and the hold after it. It used to draw the reading itself, which jumps by a few degrees in every defrost. The heat log still has the reading.
 - The heating graph draws target control's integral as the controller has it, to 0.001 °C. It used to work the integral out from the setpoint asked for, the effective target and the average room, each logged to 0.01 °C, which left it about 0.02 °C of noise, as much as the integral moves in an hour. The proportional part is now the setpoint asked for less the integral, and steadier for it.
   - The heat log has the integral in its `deficit` column while in target control, in 0.001 °C, where it had nothing. The log takes no more memory. A reader of `/graph.json` that takes `deficit` as Wh must leave it out while the state is target control.
   - A saved log from older firmware is drawn as before.

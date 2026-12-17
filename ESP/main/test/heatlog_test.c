@@ -206,6 +206,7 @@ static void test_tuning(void)
     // kp in °C per °C, and in the heat deficit the PI loop's integral (°C), finer than the rest as it moves slowly
     in.integral = 24.25;
     in.deficit = 22.7184;
+    in.scale = -1.2346;
     in.kp = 2;
     in.ti = 120;
     for (int i = 0; i < HEATLOG_INTERVAL; i++, now++) {
@@ -226,6 +227,7 @@ static void test_tuning(void)
     CHECK("cold ti in minutes", out[1].ti == 120);
     CHECK("cold heat target is the setpoint asked for, the last, in 0.01 °C", out[1].heattarget == 2376);
     CHECK("cold heat deficit is the PI loop's integral, in 0.001 °C", out[1].deficit == 22718);
+    CHECK("cold heat per watt is what cold.ff has moved the integral by, in 0.001 °C", out[1].scale == -1235);
 }
 
 static void test_wrap(void)

@@ -269,6 +269,19 @@ def test_cold_integral_is_read_from_the_deficit_column(d):
     assert s.col("deficit")[0] == -42 and s.col("deficit")[-1] is None, (s.col("deficit")[0], s.col("deficit")[-1])
 
 
+def test_cold_feedforward_is_read_from_the_scale_column(d):
+    """In target control the scale column holds what cold.ff has moved the integral by, in 1/1000 degC: the loader
+    moves it to `coldff` and leaves the scale to demand control"""
+    raw = make_raw(4)
+    n = len(raw["ago"])
+    cold = [i >= n // 2 for i in range(n)]
+    raw["state"] = [3 if c else heatlog.DEMAND for c in cold]
+    raw["scale"] = [-1235 if c else 288 for c in cold]
+    s = heatlog.Log(os.path.join(d, save_log(d, raw)))
+    assert s.col("coldff")[0] is None and abs(s.col("coldff")[-1] + 1.235) < 1e-9, (s.col("coldff")[0], s.col("coldff")[-1])
+    assert abs(s.col("scale")[0] - 2.88) < 1e-9 and s.col("scale")[-1] is None, (s.col("scale")[0], s.col("scale")[-1])
+
+
 def test_weather_reply_is_read(d):
     rows = weather.parse_reply(FMI_REPLY)
     at = calendar.timegm((2026, 11, 15, 2, 0, 0))

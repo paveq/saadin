@@ -143,6 +143,18 @@ var Graph = (function () {
         m.effective = tc(d.effective);
         m.setpoint = tc(d.setpoint);
         m.outdoor = tc(d.outdoor);
+        // The outdoor temperature as the controller has it, which is what its rules act on: averaged over half an hour
+        // (HEATCTL_OUTDOOR_SMOOTH) and held through a defrost and the hold after it, when the unit's reading jumps
+        var so = null;
+        m.outs = tc(
+            d.outdoor.map(function (v, i) {
+                if (v != null && sb(i) != 'defrost' && sb(i) != 'hold') {
+                    var dt = i ? d.ago[i - 1] - d.ago[i] : 0;
+                    so = so == null ? v : so + ((v - so) * dt) / (1800 + dt);
+                }
+                return so;
+            })
+        );
         m.liquid = tc(d.liquid);
         m.intake = tc(d.intake);
         // The integral is watts of heat in demand control, the average room in target control
@@ -198,6 +210,20 @@ var Graph = (function () {
         m.deficit = d.deficit.map(function (v, i) {
             return cold(i) ? null : v;
         });
+        // What cold.ff has moved the integral by is in the scale column in target control, in 0.001. Not drawn while
+        // it has moved nothing, as with cold.ff 0.
+        var cf = d.scale.map(function (v, i) {
+            return cold(i) && v != null ? v / 10 : null;
+        });
+        m.cff = td(
+            cf.some(function (v) {
+                return v;
+            })
+                ? cf
+                : cf.map(function () {
+                      return null;
+                  })
+        );
         // The unit's own room less its setpoint, in target control: what the unit's thermostat acts on
         m.unitgap = td(
             d.intake.map(function (v, i) {
@@ -209,8 +235,8 @@ var Graph = (function () {
             return v == null || d.power[i] == null || d.power[i] < 100 || sb(i) == 'defrost' ? null : v / d.power[i];
         });
         m.cm = runmean(d.heatout, d.power, 6 * per, per / 2);
-        m.scale = d.scale.map(function (v) {
-            return v == null ? null : v / 100;
+        m.scale = d.scale.map(function (v, i) {
+            return v == null || cold(i) ? null : v / 100;
         });
         function runs(f) {
             // Runs of samples with the same f(i), from the start of the first sample to the end of the last
@@ -338,6 +364,32 @@ var Graph = (function () {
         }
         done();
         return out;
+    }
+
+    function integralSlope(pts, span) {
+        // The least-squares line through the points of integralByOutdoor: its slope is how much the setpoint that holds
+        // the room changes per degree outdoors, which is what cold.ff is. The integral runs behind a change of
+        // weather by what cold.ff does not give at once, so the slope lies between cold.ff and what the house asks
+        // for. null with fewer than 12 hours, or with less than span between the coldest and the mildest of them.
+        var n = pts.length,
+            sx = 0,
+            sy = 0,
+            sxx = 0,
+            sxy = 0,
+            lo = Infinity,
+            hi = -Infinity;
+        pts.forEach(function (p) {
+            sx += p.outdoor;
+            sy += p.integral;
+            sxx += p.outdoor * p.outdoor;
+            sxy += p.outdoor * p.integral;
+            lo = Math.min(lo, p.outdoor);
+            hi = Math.max(hi, p.outdoor);
+        });
+        if (n < 12 || hi - lo < span) return null;
+        var slope = (n * sxy - sx * sy) / (n * sxx - sx * sx),
+            at = (sy - slope * sx) / n;
+        return { slope: slope, n: n, lo: lo, hi: hi, a: at + slope * lo, b: at + slope * hi };
     }
 
     function defrostStarts(m, i0, i1) {
@@ -469,6 +521,7 @@ var Graph = (function () {
         modes: modes,
         offTarget: offTarget,
         integralByOutdoor: integralByOutdoor,
+        integralSlope: integralSlope,
         defrostStarts: defrostStarts,
         cycles: cycles,
         through: through,
@@ -723,7 +776,7 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                                 S('Average room', m.avg, C.violet)
                             ]
                         },
-                        { unit: 'Outdoor, ' + U, h: 96, dp: 1, one: 1, series: [S('Outdoor', m.outdoor, C.blue)] }
+                        { unit: 'Outdoor, ' + U, h: 96, dp: 1, one: 1, series: [S('Outdoor', m.outs, C.blue)] }
                     ]
                 },
                 {
@@ -749,6 +802,15 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                             zero: 1,
                             wash: 1,
                             series: [S('Proportional', m.cprop, C.muted)]
+                        },
+                        {
+                            unit: 'Feed-forward, ' + U,
+                            h: 96,
+                            dp: 2,
+                            one: 1,
+                            zero: 1,
+                            wash: 1,
+                            series: [S('Feed-forward', m.cff, C.muted)]
                         },
                         {
                             unit: 'Unit room less setpoint, ' + U,
@@ -1702,7 +1764,8 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
             var pts = Graph.integralByOutdoor(M, I0, I1);
             svg = panel(
                 'Integral by outdoor temperature',
-                'Target control: each dot is one hour, the means over it. Where the setpoint settles for the weather.'
+                'Target control: each dot is one hour, the means over it. Where the setpoint settles for the ' +
+                    'weather. The slope of the line is a figure for cold.ff: above cold.ff, raise it; below, lower it.'
             );
             if (!pts.length) empty(svg, 'No hour of target control with its integral in this range');
             else {
@@ -1723,6 +1786,27 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                     .nice(5)
                     .range([PH - PB, PT]);
                 axes(svg, x2, y2, 'Outdoor, ' + U, 'Integral, ' + U, x2.ticks(5));
+                var fit = Graph.integralSlope(pts, F ? 5.4 : 3); // Over 3 ℃ of weather or more
+                if (fit) {
+                    svg.append('line')
+                        .attr('x1', x2(fit.lo))
+                        .attr('x2', x2(fit.hi))
+                        .attr('y1', y2(fit.a))
+                        .attr('y2', y2(fit.b))
+                        .attr('stroke', C.ink)
+                        .attr('stroke-width', 2);
+                    svg.append('text')
+                        .attr('x', PW - PR - 4)
+                        .attr('y', PT + 10)
+                        .attr('text-anchor', 'end')
+                        .attr('font-size', 11)
+                        .attr('fill', C.ink)
+                        .text(
+                            (fit.slope > 0 ? '−' : '') +
+                                Math.abs(fit.slope).toFixed(2) +
+                                (' ' + U + ' per ' + U + ' colder')
+                        );
+                }
                 pts.forEach(function (p) {
                     dot(svg, x2(p.outdoor), y2(p.integral));
                 });
