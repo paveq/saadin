@@ -3569,6 +3569,7 @@ static void heatctl_settings(heatctl_params_t *p)
     p->cold_kp = (float)coldkp / coldkp_scale;
     p->cold_ti = coldti * 60;
     p->cold_ff = (float)coldff / coldff_scale;
+    p->cold_ffavg = coldffavg * 60;
     p->cold_dwell = colddwell * 60;
     p->cold_quiet = coldquiet;
     p->defrost_enter = defrostenter;
