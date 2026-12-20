@@ -4,6 +4,9 @@ Every user-visible change in Säädin since it was forked from upstream Faikout,
 
 ## 2026-12-20
 
+- The heating graph draws what `cold.ff` has done as a shaded band on the integral, in the Setpoint strip of *Setpoint wanted and given*, in place of the *Feed-forward* strip. A new line, *Integral without feed-forward*, is the integral less what the outdoor temperature has moved it by, which is what the room error alone has made of it, and the band fills from that line to the integral. The band's reading is how wide it is, the figure the strip had.
+  - The line without feed-forward stays level through a change of weather when `cold.ff` is right. When it moves the way the band grows, `cold.ff` is too low; against it, too high.
+  - As before, the band counts from when target control began or the device restarted, keeps its width in steady weather, and is drawn only when `cold.ff` has moved something.
 - The time `cold.ff` averages the outdoor temperature over is a setting, `cold.ffavg`, 180 min by default as it was. A shorter time moves the setpoint asked for sooner when the weather turns, and lets more of a short swing in the outdoor temperature through. 0 takes the outdoor temperature as the controller has it, which is averaged over half an hour. When it is changed the average goes on from where it is, at the new pace.
 
 ## 2026-12-17
