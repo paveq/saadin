@@ -1726,7 +1726,8 @@ static esp_err_t web_graph_json(httpd_req_t *req)
         return ESP_OK;
 #endif
     // The log is read a part at a time, by sample number, so there is no copy of all of it and the columns still
-    // line up while samples are added. A full log overwrites its oldest samples meanwhile, so those are left out.
+    // line up while samples are added. A full log gives up its oldest block when it packs the next one: when that is
+    // near, the oldest block is left out.
     const uint32_t part = 256, spare = 300 / HEATLOG_INTERVAL;
     heatlog_sample_t *s = mallocspi(part * sizeof(*s));
     const size_t size = 4096; // Reply buffer, PSRAM if there is any
@@ -1739,9 +1740,10 @@ static esp_err_t web_graph_json(httpd_req_t *req)
     }
     xSemaphoreTake(daikin.mutex, portMAX_DELAY);
     uint32_t begin = heatlog_begin(&heatlog), end = heatlog_end(&heatlog);
+    uint8_t soon = begin && heatlog.count + spare >= heatlog.block; // It has given up blocks before, so it is full
     xSemaphoreGive(daikin.mutex);
-    if (end - begin > spare && end - begin == heatlog.n)
-        begin += spare;
+    if (soon && end - begin > heatlog.block)
+        begin += heatlog.block;
     // All of that is sent unless the query asks for less: span=S for the last S seconds, since=N for the samples from
     // number N on (the page asks for the ones it has not got yet, see graph.js)
     uint32_t oldest = begin;
@@ -1814,12 +1816,18 @@ static esp_err_t web_graph_json(httpd_req_t *req)
             httpd_resp_send_chunk(req, (char *)tail, sizeof(tail));
         }
     }
+    uint32_t want = 0; // The field being sent: the log is packed by field, so only that one is unpacked
+    void only(size_t offset)
+    {
+        want = heatlog_field(offset);
+        at = n; // Nothing read
+    }
     const heatlog_sample_t *get(uint32_t i)
-    { // Sample i of the n, NULL if it has been overwritten after all
+    { // Sample i of the n, the field asked for only. NULL if it has been overwritten after all
         if (i < at || i >= at + part) {
             at = i;
             xSemaphoreTake(daikin.mutex, portMAX_DELAY);
-            got = heatlog_read(&heatlog, begin + i, s, n - i < part ? n - i : part);
+            got = heatlog_read_fields(&heatlog, begin + i, s, n - i < part ? n - i : part, want);
             xSemaphoreGive(daikin.mutex);
         }
         return i - at < got ? &s[i - at] : NULL;
@@ -1835,6 +1843,7 @@ static esp_err_t web_graph_json(httpd_req_t *req)
     }
     void col(const char *tag, size_t offset)
     {
+        only(offset);
         out("],\"%s\":[", tag);
         for (uint32_t i = 0; i < n; i++) {
             const heatlog_sample_t *p = get(i);
@@ -1857,6 +1866,7 @@ static esp_err_t web_graph_json(httpd_req_t *req)
         out("{\"interval\":%d,\"table\":\"%s\",\"boot\":%lu,\"begin\":%lu,\"seq\":%lu,\"ago\":[", HEATLOG_INTERVAL,
             text, (unsigned long)heatlogboot, (unsigned long)oldest, (unsigned long)begin);
     }
+    only(offsetof(heatlog_sample_t, t));
     for (uint32_t i = 0, ago = 0; i < n; i++) {
         const heatlog_sample_t *p = get(i);
         ago = p ? now - p->t : ago > HEATLOG_INTERVAL ? ago - HEATLOG_INTERVAL : 0;
@@ -1882,18 +1892,22 @@ static esp_err_t web_graph_json(httpd_req_t *req)
     col("fan", offsetof(heatlog_sample_t, fan));
     col("intake", offsetof(heatlog_sample_t, intake));
     col("heatout", offsetof(heatlog_sample_t, heatout));
+    only(offsetof(heatlog_sample_t, state));
     out("],\"state\":[");
     for (uint32_t i = 0; i < n; i++)
         out("%s%u", i ? "," : "", get(i) ? get(i)->state : HEATCTL_OFF);
+    only(offsetof(heatlog_sample_t, sub));
     out("],\"sub\":[");
     for (uint32_t i = 0; i < n; i++)
         out("%s%u", i ? "," : "", get(i) ? get(i)->sub : HEATCTL_SUB_NONE);
+    only(offsetof(heatlog_sample_t, fanset));
     out("],\"fanset\":[");
     for (uint32_t i = 0; i < n; i++)
         if (!get(i) || get(i)->fanset == HEATLOG_NONE8)
             out("%snull", i ? "," : "");
         else
             out("%s%u", i ? "," : "", get(i)->fanset);
+    only(offsetof(heatlog_sample_t, quiet));
     out("],\"quiet\":[");
     for (uint32_t i = 0; i < n; i++)
         if (!get(i) || get(i)->quiet == HEATLOG_NONE8)
@@ -3816,12 +3830,13 @@ void app_main()
 #endif
     blemutex = xSemaphoreCreateMutex();
     daikin.mutex = xSemaphoreCreateMutex();
-    { // Heating log for the graph page: 5 days, or 1.5 hours without PSRAM
+    { // Heating log for the graph page, packed an hour at a time: the memory that 5 days of samples take as they
+        // are, which holds some weeks of them packed. Without PSRAM that of 1.5 hours, packed 15 minutes at a time.
         size_t spi = heap_caps_get_total_size(MALLOC_CAP_SPIRAM);
-        uint32_t n = (spi ? 120 * 3600 : 5400) / HEATLOG_INTERVAL;
-        if (spi && n > spi / 4 * 3 / sizeof(heatlog_sample_t))
-            n = spi / 4 * 3 / sizeof(heatlog_sample_t); // At most three quarters of the PSRAM
-        heatlog_init(&heatlog, mallocspi(n * sizeof(heatlog_sample_t)), n);
+        size_t size = (spi ? 120 * 3600 : 5400) / HEATLOG_INTERVAL * sizeof(heatlog_sample_t);
+        if (spi && size > spi / 4 * 3)
+            size = spi / 4 * 3; // At most three quarters of the PSRAM
+        heatlog_init(&heatlog, mallocspi(size), size, (spi ? 3600 : 900) / HEATLOG_INTERVAL);
         heatlogboot = esp_random();
     }
     b.startup = 1;

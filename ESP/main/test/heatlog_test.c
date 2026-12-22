@@ -2,6 +2,7 @@
 // Build and run with: make -C ESP test
 
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include "../heatctl.h"
@@ -86,15 +87,15 @@ static heatlog_in_t in_demand(void)
 
 static void test_empty(void)
 {
-    heatlog_sample_t buf[4], out[4];
+    heatlog_sample_t buf[16], out[4];
     heatlog_t l;
-    heatlog_init(&l, buf, 4);
+    heatlog_init(&l, buf, sizeof(buf), 4);
     CHECK("empty has no samples", heatlog_get(&l, out, 4) == 0);
     heatlog_in_t in = in_demand();
     for (uint32_t now = 1; now <= I; now++)
         heatlog_add(&l, &in, now);
     CHECK("no sample before a full interval", heatlog_get(&l, out, 4) == 0);
-    heatlog_init(&l, NULL, 4);
+    heatlog_init(&l, NULL, 0, 4);
     for (uint32_t now = 1; now <= 200; now++)
         heatlog_add(&l, &in, now);
     CHECK("no buffer logs nothing", heatlog_get(&l, out, 4) == 0);
@@ -102,9 +103,9 @@ static void test_empty(void)
 
 static void test_one(void)
 {
-    heatlog_sample_t buf[4], out[4];
+    heatlog_sample_t buf[16], out[4];
     heatlog_t l;
-    heatlog_init(&l, buf, 4);
+    heatlog_init(&l, buf, sizeof(buf), 4);
     heatlog_in_t in = in_demand();
     for (uint32_t now = 1; now <= I; now++) { // A third of the sample, then the rest
         uint8_t first = now <= I / 3;
@@ -147,9 +148,9 @@ static void test_one(void)
 
 static void test_unknown(void)
 {
-    heatlog_sample_t buf[4], out[4];
+    heatlog_sample_t buf[16], out[4];
     heatlog_t l;
-    heatlog_init(&l, buf, 4);
+    heatlog_init(&l, buf, sizeof(buf), 4);
     heatlog_in_t in = in_none();
     for (uint32_t now = 1; now <= I + 1; now++) {
         in.room = now <= 10 ? 20.5 : NAN; // Mean of the known readings only
@@ -171,9 +172,9 @@ static void test_unknown(void)
 
 static void test_defrost(void)
 {
-    heatlog_sample_t buf[4], out[4];
+    heatlog_sample_t buf[16], out[4];
     heatlog_t l;
-    heatlog_init(&l, buf, 4);
+    heatlog_init(&l, buf, sizeof(buf), 4);
     heatlog_in_t in = in_demand();
     for (uint32_t now = 1; now <= I + 1; now++) {
         in.sub = (now >= 5 && now < 10) ? HEATCTL_SUB_DEFROST : now >= 10 ? HEATCTL_SUB_HOLD : HEATCTL_SUB_NONE;
@@ -189,9 +190,9 @@ static void test_defrost(void)
 
 static void test_tuning(void)
 {
-    heatlog_sample_t buf[4], out[4];
+    heatlog_sample_t buf[16], out[4];
     heatlog_t l;
-    heatlog_init(&l, buf, 4);
+    heatlog_init(&l, buf, sizeof(buf), 4);
     heatlog_in_t in = in_demand();
     uint32_t now = 1;
     for (int i = 0; i < HEATLOG_INTERVAL; i++, now++) {
@@ -230,30 +231,132 @@ static void test_tuning(void)
     CHECK("cold heat per watt is what cold.ff has moved the integral by, in 0.001 °C", out[1].scale == -1235);
 }
 
+// Sample number s of these has demand 40 + s % 50, a room that goes up and down, and ends at time 16 + 15 s
+static void feed(heatlog_t *l, uint32_t *now, int s)
+{
+    heatlog_in_t in = in_demand();
+    in.demand = 40 + s % 50;
+    in.room = 20 + s % 7 * 0.25;
+    for (int i = 0; i < I; i++)
+        heatlog_add(l, &in, (*now)++); // The first of these ends sample s - 1
+}
+
+static int fed(const heatlog_sample_t *o, uint32_t s)
+{ // Is o sample number s of feed
+    return o->demand == (int)(40 + s % 50) && o->room == (int)(2000 + s % 7 * 25) && o->t == 16 + 15 * s &&
+           o->outdoor == -500 && o->state == HEATCTL_DEMAND && o->fanset == 3;
+}
+
+// A full block of samples is packed, and the oldest blocks make way for it
 static void test_wrap(void)
 {
-    heatlog_sample_t buf[3], out[5];
+    static heatlog_sample_t buf[32], out[64];
     heatlog_t l;
-    heatlog_init(&l, buf, 3);
-    heatlog_in_t in = in_demand();
+    heatlog_init(&l, buf, sizeof(buf), 2);
     uint32_t now = 1;
-    for (int s = 1; s <= 5; s++)
-        for (int i = 0; i < HEATLOG_INTERVAL; i++, now++) {
-            in.demand = 40 + s; // Sample s has demand 40 + s
-            heatlog_add(&l, &in, now);
-        }
-    heatlog_add(&l, &in, now); // Ends sample 5
-    CHECK("wrap keeps the ring size", heatlog_get(&l, out, 5) == 3);
-    CHECK("wrap oldest first", out[0].demand == 43 && out[1].demand == 44 && out[2].demand == 45);
-    CHECK("wrap times", out[0].t + I == out[1].t && out[1].t + I == out[2].t && out[2].t == now);
-    CHECK("max gives the newest", heatlog_get(&l, out, 2) == 2 && out[0].demand == 44 && out[1].demand == 45);
+    for (int s = 0; s <= 40; s++)
+        feed(&l, &now, s); // Samples 0 to 39 are kept
+    uint32_t begin = heatlog_begin(&l), held = heatlog_end(&l) - begin;
+    CHECK("wrap: all kept are counted", heatlog_end(&l) == 40);
+    CHECK("wrap: the oldest have gone, a block at a time", begin > 0 && begin % 2 == 0);
+    CHECK("wrap: some blocks are held, and the newest samples", l.blocks >= 2 && held == l.blocks * 2 + l.count);
+    CHECK("wrap: get gives what is held", heatlog_get(&l, out, 64) == held);
+    int ok = 1;
+    for (uint32_t i = 0; i < held; i++)
+        ok &= fed(&out[i], begin + i);
+    CHECK("wrap: oldest first, each as it was kept", ok);
+    CHECK("wrap: max gives the newest", heatlog_get(&l, out, 3) == 3 && fed(&out[0], 37) && fed(&out[2], 39));
+    CHECK("wrap: gone", heatlog_read(&l, begin - 1, out, 64) == 0);
+    CHECK("wrap: read from the oldest", heatlog_read(&l, begin, out, 64) == held && fed(&out[0], begin));
+}
+
+// The packed samples come back as they were kept, whatever is in them
+static void test_pack(void)
+{
+    static heatlog_sample_t buf[2048], ref[100], out[100];
+    heatlog_t l;
+    heatlog_init(&l, buf, sizeof(buf), 8);
+    uint32_t now = 1, x = 12345;
+    for (int s = 0; s <= 100; s++) {
+        heatlog_in_t in = in_demand();
+        x = x * 1103515245 + 12345;
+        uint32_t r = x >> 8;
+        in.room = 21 + (int)(r % 200) * 0.01f - 1;
+        in.outdoor = r % 5 ? -5 - s * 0.01f : NAN;        // Now and then not known
+        in.power = r % 11 ? 500 + (int)(r % 300) : 40000; // or off the scale
+        in.heatw = r % 13 ? 2000 : -40000;
+        in.deficit = (int)(r % 60001) - 30000; // All over the scale
+        in.state = s / 30 % 2 ? HEATCTL_COLD : HEATCTL_DEMAND;
+        in.sub = r % 9 ? HEATCTL_SUB_NONE : HEATCTL_SUB_HOLD;
+        in.fanset = s < 50 ? 3 : HEATLOG_NONE8;
+        in.quiet = s / 10 % 2;
+        if (s == 60)
+            now += 1000; // A gap
+        for (int i = 0; i < I; i++)
+            heatlog_add(&l, &in, now++);
+        if (s)
+            heatlog_get(&l, &ref[s - 1], 1); // The newest is held as it is: never unpacked here
+    }
+    CHECK("pack: all held", heatlog_begin(&l) == 0 && heatlog_end(&l) == 100 && l.blocks == 12 && l.count == 4);
+    CHECK("pack: what went in is not all alike",
+          ref[3].room != ref[4].room && ref[58].t + I != ref[59].t && ref[10].state != ref[40].state);
+    memset(out, 0x55, sizeof(out));
+    CHECK("pack: all read at once", heatlog_read(&l, 0, out, 100) == 100 && !memcmp(out, ref, sizeof(ref)));
+    memset(out, 0x55, sizeof(out));
+    CHECK("pack: from inside a block, over blocks",
+          heatlog_read(&l, 5, out, 20) == 20 && !memcmp(out, ref + 5, 20 * sizeof(*ref)));
+    CHECK("pack: over to the samples not packed yet",
+          heatlog_read(&l, 90, out, 100) == 10 && !memcmp(out, ref + 90, 10 * sizeof(*ref)));
+    CHECK("pack: one sample", heatlog_read(&l, 47, out, 1) == 1 && !memcmp(out, ref + 47, sizeof(*ref)));
+    CHECK("pack: get", heatlog_get(&l, out, 30) == 30 && !memcmp(out, ref + 70, 30 * sizeof(*ref)));
+    // A column at a time
+    uint32_t t = heatlog_field(offsetof(heatlog_sample_t, t)), power = heatlog_field(offsetof(heatlog_sample_t, power)),
+             quiet = heatlog_field(offsetof(heatlog_sample_t, quiet));
+    CHECK("fields: each has a bit of its own", t && power && quiet && t != power && power != quiet && t != quiet);
+    CHECK("fields: none between two", heatlog_field(1) == 0 && heatlog_field(sizeof(heatlog_sample_t)) == 0);
+    memset(out, 0x55, sizeof(out));
+    CHECK("fields: as many samples", heatlog_read_fields(&l, 3, out, 97, power | quiet) == 97);
+    int ok = 1, left = 1;
+    for (int i = 0; i < 97; i++) {
+        ok &= out[i].power == ref[3 + i].power && out[i].quiet == ref[3 + i].quiet;
+        left &= out[i].t == 0x55555555 && out[i].room == 0x5555 && out[i].state == 0x55;
+    }
+    CHECK("fields: the ones asked for", ok);
+    CHECK("fields: the rest left as it was", left);
+}
+
+// What changes little packs small, and the log holds as many blocks as it has bytes and slots for
+static void test_room(void)
+{
+    static heatlog_sample_t buf[1024], out[4];
+    heatlog_t l;
+    heatlog_init(&l, buf, sizeof(buf), 240);
+    uint32_t now = 1;
+    for (int s = 0; s <= 481; s++)
+        feed(&l, &now, s);
+    CHECK("room: two hours packed", l.blocks == 2 && l.count == 1);
+    CHECK("room: an hour with two values on the move is under 4 bytes a sample", l.index[l.first].len < 960);
+    CHECK("room: read after it", heatlog_read(&l, 479, out, 4) == 2 && fed(&out[0], 479) && fed(&out[1], 480));
+    heatlog_init(&l, buf, sizeof(buf), 60);
+    l.slots = 3; // As if the buffer had slots for three blocks only
+    now = 1;
+    for (int s = 0; s <= 600; s++)
+        feed(&l, &now, s);
+    CHECK("room: no more blocks than slots", l.blocks == 3 && heatlog_begin(&l) == 600 - 3 * 60 - l.count);
+    CHECK("room: the oldest held", heatlog_read(&l, heatlog_begin(&l), out, 1) == 1 && fed(&out[0], heatlog_begin(&l)));
+    // Too small a buffer for a block as it is and one packed: no log
+    heatlog_init(&l, buf, 4 * sizeof(heatlog_sample_t), 4);
+    now = 1;
+    for (int s = 0; s <= 3; s++)
+        feed(&l, &now, s);
+    CHECK("room: too small a buffer logs nothing", heatlog_end(&l) == 0 && heatlog_get(&l, out, 4) == 0);
 }
 
 static void test_gap_and_clamp(void)
 {
-    heatlog_sample_t buf[4], out[4];
+    heatlog_sample_t buf[16], out[4];
     heatlog_t l;
-    heatlog_init(&l, buf, 4);
+    heatlog_init(&l, buf, sizeof(buf), 4);
     heatlog_in_t in = in_demand();
     in.power = 40000;
     in.heatw = -40000;
@@ -267,34 +370,23 @@ static void test_gap_and_clamp(void)
 // Reading by sample number, as the web page does while the log carries on
 static void test_read(void)
 {
-    heatlog_sample_t buf[3], out[5];
+    static heatlog_sample_t buf[32], out[64];
     heatlog_t l;
-    heatlog_init(&l, buf, 3);
+    heatlog_init(&l, buf, sizeof(buf), 2);
     CHECK("read: empty", heatlog_begin(&l) == 0 && heatlog_end(&l) == 0 && heatlog_read(&l, 0, out, 5) == 0);
-    heatlog_in_t in = in_demand();
     uint32_t now = 1;
-    for (int s = 0; s < 2; s++)
-        for (int i = 0; i < I; i++, now++) {
-            in.demand = 40 + s; // Sample number s has demand 40 + s
-            heatlog_add(&l, &in, now);
-        }
-    in.demand = 42;
-    heatlog_add(&l, &in, now++); // Ends sample 1
+    for (int s = 0; s <= 2; s++)
+        feed(&l, &now, s);
     CHECK("read: two held", heatlog_begin(&l) == 0 && heatlog_end(&l) == 2);
-    CHECK("read: from the start", heatlog_read(&l, 0, out, 5) == 2 && out[0].demand == 40 && out[1].demand == 41);
-    CHECK("read: from a number", heatlog_read(&l, 1, out, 5) == 1 && out[0].demand == 41);
-    CHECK("read: up to max", heatlog_read(&l, 0, out, 1) == 1 && out[0].demand == 40);
+    CHECK("read: from the start", heatlog_read(&l, 0, out, 5) == 2 && fed(&out[0], 0) && fed(&out[1], 1));
+    CHECK("read: from a number", heatlog_read(&l, 1, out, 5) == 1 && fed(&out[0], 1));
+    CHECK("read: up to max", heatlog_read(&l, 0, out, 1) == 1 && fed(&out[0], 0));
     CHECK("read: not yet kept", heatlog_read(&l, 2, out, 5) == 0);
-    for (int s = 2; s < 5; s++)
-        for (int i = 0; i < I; i++, now++) {
-            in.demand = 40 + s;
-            heatlog_add(&l, &in, now);
-        }
-    CHECK("read: ring wrapped", heatlog_begin(&l) == 2 && heatlog_end(&l) == 5);
-    CHECK("read: overwritten", heatlog_read(&l, 1, out, 5) == 0);
-    CHECK("read: across the wrap",
-          heatlog_read(&l, 2, out, 5) == 3 && out[0].demand == 42 && out[1].demand == 43 && out[2].demand == 44);
-    CHECK("read: the same samples as get", heatlog_get(&l, out, 5) == 3 && out[0].demand == 42);
+    for (int s = 3; s <= 5; s++)
+        feed(&l, &now, s);
+    CHECK("read: over a packed block and the rest",
+          heatlog_read(&l, 1, out, 5) == 4 && fed(&out[0], 1) && fed(&out[1], 2) && fed(&out[3], 4));
+    CHECK("read: the same samples as get", heatlog_get(&l, out, 64) == 5 && fed(&out[0], 0) && fed(&out[4], 4));
 }
 
 static void test_heatout(void)
@@ -318,6 +410,8 @@ int main(void)
     test_defrost();
     test_tuning();
     test_wrap();
+    test_pack();
+    test_room();
     test_gap_and_clamp();
     printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;

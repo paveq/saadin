@@ -4,6 +4,11 @@ Every user-visible change in Säädin since it was forked from upstream Faikout,
 
 ## 2026-12-22
 
+- The heating log holds weeks, not 5 days, in the same memory. The newest hour is held as it was, and each hour before it packed: every value as its change from the sample before, and a value that stays as it is in two bytes however long it stays. A sample then takes 6 to 9 bytes in place of 48. Measured on logs of a real device, the 1.4 MB a board with PSRAM gives the log hold about 5 weeks of target control or 3 to 4 weeks of demand control. Nothing is rounded: what the graph page and `/graph.json` get is what was logged.
+  - When the log is full the oldest hour makes way, where it used to be the oldest sample.
+  - Boards without PSRAM keep some 8 hours in the memory that held 1.5 hours, packed 15 minutes at a time.
+  - The graph page has *2 weeks* and *1 week* under *Show*, hidden like the rest while the log is shorter. *All* of a log of weeks is a large download; the page still loads the last 12 hours at first.
+  - As before, the log is lost when the device restarts.
 - The heating graph reads better in target control:
   - Target control is no longer shaded in every strip, only on the strip of the whole log at the top. The strips shade what is out of the ordinary: defrosts, the hold after one, the rest after a defrost loop, heating off and no room reading.
   - *Setpoint wanted and given* is split in two. The Setpoint strip has only the setpoint asked for and the setpoint given. A new strip below, *Setpoint parts*, has what the setpoint asked for is made of, as three lines on one scale: the proportional part, the integral from the room, which is what the room error has made of the integral, and the feed-forward, which is what `cold.ff` has moved it by. It takes the place of the *Proportional* and *Feed-forward* strips. The integral's two parts are each drawn as the change since the left edge of the range shown, so both start from 0 there and move as the range does.
