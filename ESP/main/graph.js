@@ -224,6 +224,14 @@ var Graph = (function () {
                       return null;
                   })
         );
+        // Drawn as a band on the integral: from the integral less it, which is what the room error alone has made of
+        // the integral, to the integral itself
+        m.cnoff = m.cint.map(function (v, i) {
+            return v == null || m.cff[i] == null ? null : v - m.cff[i];
+        });
+        m.cffto = m.cint.map(function (v, i) {
+            return m.cnoff[i] == null ? null : v;
+        });
         // The unit's own room less its setpoint, in target control: what the unit's thermostat acts on
         m.unitgap = td(
             d.intake.map(function (v, i) {
@@ -791,6 +799,8 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                             series: [
                                 S('Setpoint asked for', m.asked, C.orange),
                                 S('Integral', m.cint, C.orange, { dash: '5 4', w: 1.5 }),
+                                S('Feed-forward', m.cffto, C.orange, { lo: m.cnoff, gap: 1 }),
+                                S('Integral without feed-forward', m.cnoff, C.muted, { w: 1.5 }),
                                 S('Setpoint', m.coldset, C.ink, { step: 1, w: 1.5 })
                             ]
                         },
@@ -802,15 +812,6 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                             zero: 1,
                             wash: 1,
                             series: [S('Proportional', m.cprop, C.muted)]
-                        },
-                        {
-                            unit: 'Feed-forward, ' + U,
-                            h: 96,
-                            dp: 2,
-                            one: 1,
-                            zero: 1,
-                            wash: 1,
-                            series: [S('Feed-forward', m.cff, C.muted)]
                         },
                         {
                             unit: 'Unit room less setpoint, ' + U,
@@ -1304,7 +1305,11 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                     });
                 s.cfg.series.forEach(function (se) {
                     var t = num(se.v[i], s.cfg.dp);
-                    if (se.lo && se.v[i] != null) t = num(se.lo[i], s.cfg.dp) + '–' + t; // A band
+                    if (se.lo && se.v[i] != null) {
+                        // A band: its edges, or how far the upper is from the lower
+                        var gap = se.v[i] - se.lo[i];
+                        t = se.gap ? (gap > 0 ? '+' : '') + num(gap, s.cfg.dp) : num(se.lo[i], s.cfg.dp) + '–' + t;
+                    }
                     se.val.text(se.off ? '' : t);
                 });
             });

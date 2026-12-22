@@ -524,6 +524,25 @@ function log(n, f, table) {
         0
     );
     check('feed-forward: none drawn when it has moved nothing', z.cff.every(v => v == null));
+    check('feed-forward: nor a band for it', z.cffto.every(v => v == null) && z.cnoff.every(v => v == null));
+}
+
+// The feed-forward is drawn as a band on the integral: from the integral less what the feed-forward has moved it by,
+// which is what the room error alone has made of it, to the integral itself
+{
+    const d = log(4, i =>
+        i < 3
+            ? { state: 'cold', heattarget: 2260, deficit: 22500, scale: i == 1 ? 0 : -1500 + i * 250 }
+            : { deficit: -42, scale: 300 }
+    );
+    const m = G.prep(d, AT, 0);
+    check('integral without feed-forward: the integral less it', near(m.cnoff[0], 24) && near(m.cnoff[2], 23.5));
+    check('integral without feed-forward: the integral where it has moved nothing', near(m.cnoff[1], 22.5));
+    check('feed-forward band: up to the integral', near(m.cffto[0], 22.5) && near(m.cffto[2], 22.5));
+    check('feed-forward band: in target control only', m.cnoff[3] == null && m.cffto[3] == null);
+    const f = G.prep(d, AT, 1);
+    check('integral without feed-forward in Fahrenheit is a temperature', near(f.cnoff[0], 75.2));
+    check('feed-forward band in Fahrenheit is as wide as the feed-forward', near(f.cffto[0] - f.cnoff[0], f.cff[0]));
 }
 
 // The line through the hours of integral by outdoor temperature: its slope is what cold.ff should be
