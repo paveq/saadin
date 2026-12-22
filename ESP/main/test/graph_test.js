@@ -190,7 +190,15 @@ function log(n, f, table) {
             ? { heatw: 1500, integral: 1200, kp: 900, ti: 90, effective: 2200, deficit: -42 }
             : i == 3
               ? { state: 'cold', kp: 200, ti: 540, effective: 2200, integral: 2150, heattarget: 2290 }
-              : { state: 'cold', kp: 200, ti: 540, effective: 2200, integral: 2193, heattarget: 2290, deficit: 22718 + i }
+              : {
+                    state: 'cold',
+                    kp: 200,
+                    ti: 540,
+                    effective: 2200,
+                    integral: 2193,
+                    heattarget: 2290,
+                    deficit: 22718 + i
+                }
     );
     const m = G.prep(d, AT, 0);
     check('cold integral from the heat deficit column', near(m.cint[1], 22.719) && near(m.cint[2], 22.72));
@@ -211,6 +219,14 @@ function log(n, f, table) {
     check('unit room less setpoint in target control only', m.unitgap[0] == null && near(m.unitgap[1], 2.5));
     check('unit room less setpoint in Fahrenheit is a difference', near(G.prep(d, AT, 1).unitgap[1], 4.5));
     check('heat request in demand control only', m.heatw[0] == 1500 && m.heatw[1] == null);
+    // A sample that ends not running has the means of what ran before it in it
+    const o = G.prep(
+        log(2, i => ({ state: i ? 'off' : 'idle', heatw: 900, heattarget: 950 })),
+        AT,
+        0
+    );
+    check('heat request and heat target with heating off', o.heatw[0] == 900 && o.heattarget[0] == 950);
+    check('none of either while not running', o.heatw[1] == null && o.heattarget[1] == null);
 }
 
 // Marks at a change of kp or ti: each control's own, none where the control changes
@@ -344,6 +360,15 @@ function log(n, f, table) {
     );
     check('shaded runs', m.runs.map(r => r.v).join() == 'defrost,hold,idle');
     check('a run covers its samples', m.runs[0].a == m.t[1] && m.runs[0].b == m.t[3]);
+    check('the overview has the same with no target control', m.ovRuns.map(r => r.v).join() == 'defrost,hold,idle');
+    const c = G.prep(
+        log(6, i => ({ state: i < 4 ? 'cold' : 'demand', sub: i == 1 ? 'defrost' : '' })),
+        AT,
+        0
+    );
+    check('target control is not shaded on the strips', c.runs.map(r => r.v).join() == 'defrost');
+    check('target control is shaded on the overview', c.ovRuns.map(r => r.v).join() == 'cold,defrost,cold');
+    check('up to where it ends', c.ovRuns[2].b == c.t[3]);
     check(
         'one mark, where kp changes',
         m.marks.length == 1 && m.marks[0].t == m.t[4] && m.marks[0].s == 'kp 600 W/℃, ti 60 min'
@@ -399,6 +424,7 @@ function log(n, f, table) {
     check('one cycle between each two defrosts', c.length == 2);
     check('cycle COP counts its defrost in', near(c[0].cop, (3000 * 240) / (1000 * 240 + 500 * 40)));
     check('cycle outdoor temperature', near(c[0].outdoor, -5) && near(c[1].outdoor, -7));
+    check('cycle length in minutes, from one defrost start to the next', c[0].min == 70 && c[1].min == 70);
     const th = G.through(m, s, 10, 45);
     check(
         'a line for each defrost, from 10 minutes before to 45 after',
@@ -523,12 +549,14 @@ function log(n, f, table) {
         AT,
         0
     );
-    check('feed-forward: none drawn when it has moved nothing', z.cff.every(v => v == null));
-    check('feed-forward: nor a band for it', z.cffto.every(v => v == null) && z.cnoff.every(v => v == null));
+    check(
+        'feed-forward: none drawn when it has moved nothing',
+        z.cff.every(v => v == null)
+    );
 }
 
-// The feed-forward is drawn as a band on the integral: from the integral less what the feed-forward has moved it by,
-// which is what the room error alone has made of it, to the integral itself
+// The integral in two parts: what the feed-forward has moved it by, and the rest, which is what the room error alone
+// has made of it
 {
     const d = log(4, i =>
         i < 3
@@ -536,13 +564,134 @@ function log(n, f, table) {
             : { deficit: -42, scale: 300 }
     );
     const m = G.prep(d, AT, 0);
-    check('integral without feed-forward: the integral less it', near(m.cnoff[0], 24) && near(m.cnoff[2], 23.5));
-    check('integral without feed-forward: the integral where it has moved nothing', near(m.cnoff[1], 22.5));
-    check('feed-forward band: up to the integral', near(m.cffto[0], 22.5) && near(m.cffto[2], 22.5));
-    check('feed-forward band: in target control only', m.cnoff[3] == null && m.cffto[3] == null);
+    check('integral from the room: the integral less the feed-forward', near(m.croom[0], 24) && near(m.croom[2], 23.5));
+    check('integral from the room: the integral where the feed-forward has moved nothing', near(m.croom[1], 22.5));
+    check('integral from the room: in target control only', m.croom[3] == null);
     const f = G.prep(d, AT, 1);
-    check('integral without feed-forward in Fahrenheit is a temperature', near(f.cnoff[0], 75.2));
-    check('feed-forward band in Fahrenheit is as wide as the feed-forward', near(f.cffto[0] - f.cnoff[0], f.cff[0]));
+    check('integral from the room in Fahrenheit is a temperature', near(f.croom[0], 75.2));
+    check('the parts of the integral add up to it in Fahrenheit', near(f.croom[0] + f.cff[0], f.cint[0]));
+    const z = G.prep(
+        log(3, () => ({ state: 'cold', heattarget: 2260, deficit: 22500, scale: 0 })),
+        AT,
+        0
+    );
+    check(
+        'integral from the room: all of the integral with no feed-forward',
+        z.cff[0] == null && near(z.croom[0], 22.5)
+    );
+}
+
+// A line drawn as its change since the left edge of the range shown starts from its first value there
+{
+    check('base: the first value in the range', G.base([null, 3, 5, 7], 0, 3) == 3 && G.base([1, 3, 5], 1, 2) == 3);
+    check('base: nothing to take off when the range has no value', G.base([1, null, null], 1, 2) == 0);
+}
+
+// The outdoor temperature beside the setpoint: the controller's, in target control only
+{
+    const m = G.prep(
+        log(4, i => ({ state: i < 2 ? 'cold' : 'demand', outdoor: -500 })),
+        AT,
+        0
+    );
+    check('outdoor of target control only', m.couts[0] == -5 && m.couts[1] == -5 && m.couts[2] == null);
+    check('outdoor of the room strip in both', m.outs[3] == -5);
+}
+
+// The effective target is drawn only where the log has it away from the target
+{
+    const same = G.prep(
+        log(3, i => (i ? { target: 2250, effective: 2250 } : { state: 'off', target: 2250 })),
+        AT,
+        0
+    );
+    check(
+        'effective target: not drawn when it is the target throughout',
+        same.effshow.every(v => v == null)
+    );
+    check('effective target: still there for what is worked out from it', near(same.effective[1], 22.5));
+    const curve = G.prep(
+        log(3, i => ({ target: 2250, effective: i == 2 ? 2300 : 2250 })),
+        AT,
+        0
+    );
+    check(
+        'effective target: all of it drawn when the curve has moved it',
+        near(curve.effshow[0], 22.5) && near(curve.effshow[2], 23)
+    );
+}
+
+// What the unit was told beside the setpoint: quiet outdoor in target control, and the fan setting
+{
+    const m = G.prep(
+        log(8, i => ({
+            state: i < 6 ? 'cold' : 'demand',
+            quiet: i < 2 || i > 5 ? 1 : i == 4 ? null : 0,
+            fanset: i < 3 ? 0 : i < 5 ? 3 : i < 7 ? 6 : null
+        })),
+        AT,
+        0
+    );
+    check('quiet outdoor: runs of on and off', m.quietRuns.map(r => r.v).join() == 'on,off,off');
+    check('quiet outdoor: a run covers its samples', m.quietRuns[1].a == m.t[1] && m.quietRuns[1].b == m.t[3]);
+    check('quiet outdoor: in target control only, where it is known', m.quietRuns[2].b == m.t[5]);
+    check('fan setting: runs by name', m.fanRuns.map(r => r.v).join() == 'auto,3,quiet');
+    check('fan setting: in demand control too, where it is known', m.fanRuns[2].b == m.t[6]);
+    check('fan names', G.FAN.join() == 'auto,1,2,3,4,5,quiet');
+}
+
+// The range shown in figures
+{
+    const d = log(480, i => {
+        const def = (i >= 100 && i < 140) || (i >= 300 && i < 320);
+        return {
+            state: 'cold',
+            sub: def ? 'defrost' : '',
+            power: 1000,
+            heatout: def ? 0 : 3000,
+            outdoor: i < 240 ? -400 : -600,
+            smoothed: 2250 + (i % 2) * 20,
+            effective: 2200
+        };
+    });
+    const m = G.prep(d, AT, 0);
+    const f = G.figures(m, 0, 479);
+    check('figures: hours', near(f.hours, 2));
+    check('figures: electricity and heat in kWh', near(f.kwh, 2) && near(f.heat, 5.25));
+    check('figures: COP counts the defrosts in', near(f.cop, 2.625));
+    check('figures: defrosts and their share of the time', f.defrosts == 2 && near(f.defrost, 0.125));
+    check(
+        'figures: room less the effective target',
+        near(f.room.mean, 0.6) && near(f.room.lo, 0.5) && near(f.room.hi, 0.7)
+    );
+    check('figures: outdoor is the one drawn', f.outdoor.hi == -4 && f.outdoor.lo < -4 && f.outdoor.lo > -6);
+    const h = G.figures(m, 0, 239);
+    check('figures: only the range asked for', near(h.hours, 1) && h.defrosts == 1 && near(h.outdoor.mean, -4));
+    check(
+        'figures: room less target in Fahrenheit is a difference',
+        near(G.figures(G.prep(d, AT, 1), 0, 479).room.mean, 1.08)
+    );
+    const n = G.figures(
+        G.prep(
+            log(4, () => ({})),
+            AT,
+            0
+        ),
+        0,
+        3
+    );
+    check('figures: none of what the log has not', n.kwh == null && n.heat == null && n.cop == null);
+    check('figures: no outdoor or room either', n.outdoor == null && n.room == null && n.defrosts == 0);
+    const p = G.figures(
+        G.prep(
+            log(4, i => ({ power: i ? 400 : null, heatout: 1200 })),
+            AT,
+            0
+        ),
+        0,
+        3
+    );
+    check('figures: COP from the samples with both', near(p.cop, 3) && near(p.kwh, 0.005) && near(p.heat, 0.02));
 }
 
 // The line through the hours of integral by outdoor temperature: its slope is what cold.ff should be

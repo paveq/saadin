@@ -2,11 +2,23 @@
 
 Every user-visible change in Säädin since it was forked from upstream Faikout, newest first. As required by GPL-3.0 §5(a), this is the dated record of how Säädin differs from Faikout. [README.md](README.md#changes-from-faikout) has a summary.
 
+## 2026-12-22
+
+- The heating graph reads better in target control:
+  - Target control is no longer shaded in every strip, only on the strip of the whole log at the top. The strips shade what is out of the ordinary: defrosts, the hold after one, the rest after a defrost loop, heating off and no room reading.
+  - *Setpoint wanted and given* is split in two. The Setpoint strip has only the setpoint asked for and the setpoint given. A new strip below, *Setpoint parts*, has what the setpoint asked for is made of, as three lines on one scale: the proportional part, the integral from the room, which is what the room error has made of the integral, and the feed-forward, which is what `cold.ff` has moved it by. It takes the place of the *Proportional* and *Feed-forward* strips. The integral's two parts are each drawn as the change since the left edge of the range shown, so both start from 0 there and move as the range does.
+    - The line of the integral from the room stays level through a change of weather when `cold.ff` is right. When it moves the same way as the feed-forward line, `cold.ff` is too low; the other way, too high.
+    - The feed-forward line is level in steady weather, and is drawn only when `cold.ff` has moved something.
+  - The outdoor temperature has a strip right below them.
+  - The unit's own room reading has a strip of its own in *Air side*. Beside the liquid temperature a defrost flattened it.
+  - Quiet outdoor, in target control, and the fan setting each have a band, as the demand level has, when they change in the log loaded.
+  - A log of target control alone names the heat group *Heat given*, and the effective target is drawn only where the curve has moved it away from the target.
+- *The range shown, summed up* starts with figures for the range: electricity and heat in kWh, the COP with the defrosts counted in, the defrosts and their share of the time, the mean outdoor temperature, and the mean of the room less the target.
+- A new chart there, *Time between defrosts by outdoor temperature*, has one dot for each defrost cycle. In *Integral by outdoor temperature* later hours are darker and each hour is joined to the next, which shows the integral running behind the weather.
+- The graph no longer lists a heat request and a heat target for a log of target control alone: the sample in which the controller stopped still had the means of what ran before it.
+
 ## 2026-12-20
 
-- The heating graph draws what `cold.ff` has done as a shaded band on the integral, in the Setpoint strip of *Setpoint wanted and given*, in place of the *Feed-forward* strip. A new line, *Integral without feed-forward*, is the integral less what the outdoor temperature has moved it by, which is what the room error alone has made of it, and the band fills from that line to the integral. The band's reading is how wide it is, the figure the strip had.
-  - The line without feed-forward stays level through a change of weather when `cold.ff` is right. When it moves the way the band grows, `cold.ff` is too low; against it, too high.
-  - As before, the band counts from when target control began or the device restarted, keeps its width in steady weather, and is drawn only when `cold.ff` has moved something.
 - The time `cold.ff` averages the outdoor temperature over is a setting, `cold.ffavg`, 180 min by default as it was. A shorter time moves the setpoint asked for sooner when the weather turns, and lets more of a short swing in the outdoor temperature through. 0 takes the outdoor temperature as the controller has it, which is averaged over half an hour. When it is changed the average goes on from where it is, at the new pace.
 
 ## 2026-12-17
