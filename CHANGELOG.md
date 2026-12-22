@@ -2,6 +2,10 @@
 
 Every user-visible change in Säädin since it was forked from upstream Faikout, newest first. As required by GPL-3.0 §5(a), this is the dated record of how Säädin differs from Faikout. [README.md](README.md#changes-from-faikout) has a summary.
 
+## 2026-12-20
+
+- The time `cold.ff` averages the outdoor temperature over is a setting, `cold.ffavg`, 180 min by default as it was. A shorter time moves the setpoint asked for sooner when the weather turns, and lets more of a short swing in the outdoor temperature through. 0 takes the outdoor temperature as the controller has it, which is averaged over half an hour. When it is changed the average goes on from where it is, at the new pace.
+
 ## 2026-12-17
 
 - The target curve can be switched off and on: a new setting `auto.curveon`, on by default, which is the *Target curve* switch on the main settings page. Off, the target is `auto.t` with no offset by outdoor temperature, and the points in `auto.curve` are kept for when it is switched on again. The points are now *Target curve points*, shown while the switch is on.

@@ -53,6 +53,7 @@ static heatctl_params_t params(void)
         .cold_min = 21.5,
         .cold_max = 25,
         .cold_avg = 180 * 60,
+        .cold_ffavg = 180 * 60,
         .cold_kp = 2,
         .cold_ti = 540 * 60,
         .cold_dwell = 60 * 60,
@@ -677,7 +678,7 @@ static void test_cold_windup(void)
     CHECK("windup: off cold.min before the average room is past the target", !crossed && NEAR(x.out.setpoint, 22));
 }
 
-// COLD with cold.ff: the integral moves with the outdoor temperature, averaged over HEATCTL_COLD_FF_AVG, by cold.ff °C
+// COLD with cold.ff: the integral moves with the outdoor temperature, averaged over cold.ffavg, by cold.ff °C
 // of setpoint per °C, so the setpoint is on its way before the room has shown that the weather turned
 static void test_cold_feedforward(void)
 {
@@ -766,6 +767,26 @@ static void test_cold_feedforward(void)
     CHECK("cold.ff: adds to what the room error asks for", x.out.heattarget > y.out.heattarget + 0.5f);
     CHECK("cold.ff: only its own part is counted as moved by it",
           fabsf(x.out.cold_ffsum - (x.out.cold_i - y.out.cold_i)) < 0.01f && y.out.cold_ffsum == 0);
+
+    // cold.ffavg is the time the outdoor temperature is averaged over: a shorter one follows the weather sooner
+    start(&x);
+    memset(&x.s, 0, sizeof(x.s));
+    x.p.cold_enter = 2;
+    x.p.cold_exit = 5;
+    x.p.cold_ff = 0.15;
+    x.p.cold_ffavg = 3600;
+    x.in.outdoor = 0;
+    x.out = heatctl_step(&x.s, &x.p, &x.in, x.now);
+    run(&x, 6 * 3600);
+    x.in.outdoor = -10;
+    run(&x, 3600);
+    CHECK("cold.ffavg: part of the way after the averaging time",
+          x.out.heattarget > 23 + 0.3f * 1.5f && x.out.heattarget < 23 + 0.5f * 1.5f);
+    // 0 is no average: the outdoor temperature as the controller has it, which is smoothed over half an hour
+    x.p.cold_ffavg = 0;
+    run(&x, 3 * 3600);
+    CHECK("cold.ffavg 0: with the outdoor temperature", fabsf(x.out.heattarget - 24.5f) < 0.01f);
+    CHECK("cold.ffavg 0: all of it counted as moved", fabsf(x.out.cold_ffsum - 1.5f) < 0.01f);
 }
 
 // COLD on a stale reading: no step, and the average and the PI loop stand still

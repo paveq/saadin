@@ -819,15 +819,15 @@ heatctl_out_t heatctl_step(heatctl_t *s, const heatctl_params_t *p, const heatct
         }
         // Feed-forward: the integral moves with the outdoor temperature, cold.ff °C of setpoint per °C, as a colder
         // day needs a higher setpoint and the room shows it only hours later. On a slow average of the outdoor
-        // temperature (which is smoothed, and frozen through a defrost, already), and as steps of the integral, so
-        // that nothing jumps at a restart or when cold.ff is changed.
+        // temperature (which is smoothed, and frozen through a defrost, already) over cold.ffavg, and as steps of
+        // the integral, so that nothing jumps at a restart or when cold.ff is changed.
         double ff = 0, before = s->cold_i;
         if (isfinite(outdoor)) {
             double was = s->cold_out;
             if (!isfinite(was))
                 s->cold_out = outdoor;
             else {
-                s->cold_out += (outdoor - was) * dt / (HEATCTL_COLD_FF_AVG + dt);
+                s->cold_out += (outdoor - was) * dt / (p->cold_ffavg + dt);
                 ff = -p->cold_ff * (s->cold_out - was);
                 s->cold_i += ff;
             }
