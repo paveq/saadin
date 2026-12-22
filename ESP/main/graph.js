@@ -27,7 +27,8 @@ var Graph = (function () {
         'fanset',
         'quiet'
     ];
-    var SHADED = { defrost: 1, hold: 1, rest: 1, idle: 1, cold: 1, nosensor: 1 }; // Sub-states, then states
+    var SHADED = { defrost: 1, hold: 1, rest: 1, idle: 1, nosensor: 1 }; // Sub-states, then states
+    var FAN = ['auto', '1', '2', '3', '4', '5', 'quiet']; // The fan setting by its number
 
     function runmean(num, den, win, min) {
         // Mean of num over the last win samples, or sum(num)/sum(den). null with fewer than min samples
@@ -101,6 +102,11 @@ var Graph = (function () {
         function cold(i) {
             return st(i) == 'cold';
         }
+        function none(i) {
+            // Nothing of demand control: in target control, and while not running, when a sample still has the mean
+            // of what ran before it
+            return cold(i) || st(i) == 'off';
+        }
         function tc(a) {
             return a.map(function (v) {
                 return v == null ? null : F ? v * 0.018 + 32 : v / 100;
@@ -141,6 +147,12 @@ var Graph = (function () {
         );
         m.target = tc(d.target);
         m.effective = tc(d.effective);
+        // Drawn only when it is away from the target somewhere, as the curve makes it
+        m.effshow = d.effective.some(function (v, i) {
+            return v != null && d.target[i] != null && v != d.target[i];
+        })
+            ? m.effective
+            : new Array(k).fill(null);
         m.setpoint = tc(d.setpoint);
         m.outdoor = tc(d.outdoor);
         // The outdoor temperature as the controller has it, which is what its rules act on: averaged over half an hour
@@ -155,6 +167,10 @@ var Graph = (function () {
                 return so;
             })
         );
+        // Beside the setpoint of target control, which it moves
+        m.couts = m.outs.map(function (v, i) {
+            return cold(i) ? v : null;
+        });
         m.liquid = tc(d.liquid);
         m.intake = tc(d.intake);
         // The integral is watts of heat in demand control, the average room in target control
@@ -166,7 +182,7 @@ var Graph = (function () {
         // The heat target is watts in demand control; in target control it is the setpoint the PI loop asks for, which
         // the setpoint follows in steps of 0.5
         m.heattarget = d.heattarget.map(function (v, i) {
-            return cold(i) ? null : v;
+            return none(i) ? null : v;
         });
         m.asked = tc(
             d.heattarget.map(function (v, i) {
@@ -182,7 +198,7 @@ var Graph = (function () {
             return cold(i) ? null : v;
         });
         m.heatw = d.heatw.map(function (v, i) {
-            return cold(i) ? null : v; // In target control a placeholder, the heat of the top level
+            return none(i) ? null : v; // In target control a placeholder, the heat of the top level
         });
         m.prop = d.heatw.map(function (v, i) {
             return v == null || m.integral[i] == null ? null : v - m.integral[i];
@@ -224,13 +240,9 @@ var Graph = (function () {
                       return null;
                   })
         );
-        // Drawn as a band on the integral: from the integral less it, which is what the room error alone has made of
-        // the integral, to the integral itself
-        m.cnoff = m.cint.map(function (v, i) {
-            return v == null || m.cff[i] == null ? null : v - m.cff[i];
-        });
-        m.cffto = m.cint.map(function (v, i) {
-            return m.cnoff[i] == null ? null : v;
+        // The integral less it is what the room error alone has made of the integral: all of it with cold.ff 0
+        m.croom = m.cint.map(function (v, i) {
+            return v == null ? null : v - (m.cff[i] || 0);
         });
         // The unit's own room less its setpoint, in target control: what the unit's thermostat acts on
         m.unitgap = td(
@@ -263,8 +275,19 @@ var Graph = (function () {
         m.runs = runs(function (i) {
             return SHADED[sb(i)] ? sb(i) : SHADED[st(i)] ? st(i) : null;
         });
+        // The overview also has where target control ran, which the strips leave unshaded
+        m.ovRuns = runs(function (i) {
+            return SHADED[sb(i)] ? sb(i) : SHADED[st(i)] || cold(i) ? st(i) : null;
+        });
         m.levRuns = runs(function (i) {
             return m.lev[i];
+        });
+        // Quiet outdoor in target control (in demand control it is in the name of the level), and the fan setting
+        m.quietRuns = runs(function (i) {
+            return !cold(i) || d.quiet[i] == null ? null : d.quiet[i] ? 'on' : 'off';
+        });
+        m.fanRuns = runs(function (i) {
+            return d.fanset[i] == null ? null : FAN[d.fanset[i]];
         });
         m.tune = function (i) {
             var v = d.kp[i];
@@ -406,8 +429,61 @@ var Graph = (function () {
         return out;
     }
 
+    function figures(m, i0, i1) {
+        // Samples i0 to i1 in figures: how long they are (h), the electricity drawn and the heat given (kWh), the COP
+        // with the defrosts counted in, the defrosts and their share of the time, and the mean, the least and the
+        // most of the outdoor temperature drawn and of the room less the effective target. null for what the log has
+        // none of.
+        var d = m.d,
+            h = d.interval / 3600,
+            n = i1 - i0 + 1,
+            sh = 0, // Heat output and power where the log has both
+            sp = 0,
+            def = 0;
+        function stat() {
+            return { s: 0, n: 0, lo: Infinity, hi: -Infinity };
+        }
+        function add(o, v) {
+            o.s += v;
+            o.n++;
+            if (v < o.lo) o.lo = v;
+            if (v > o.hi) o.hi = v;
+        }
+        function end(o) {
+            return o.n ? { mean: o.s / o.n, lo: o.lo, hi: o.hi } : null;
+        }
+        var power = stat(),
+            heat = stat(),
+            out = stat(),
+            room = stat();
+        for (var i = i0; i <= i1; i++) {
+            var p = d.power[i],
+                q = d.heatout[i];
+            if (p != null) add(power, p);
+            if (q != null) add(heat, q);
+            if (p != null && q != null) {
+                sh += q;
+                sp += p;
+            }
+            if (m.sb(i) == 'defrost') def++;
+            if (m.outs[i] != null) add(out, m.outs[i]);
+            if (m.room[i] != null && m.effective[i] != null) add(room, m.room[i] - m.effective[i]);
+        }
+        return {
+            hours: n * h,
+            kwh: power.n ? (power.s * h) / 1000 : null,
+            heat: heat.n ? (heat.s * h) / 1000 : null,
+            cop: sp > 0 ? sh / sp : null,
+            defrosts: defrostStarts(m, i0, i1).length,
+            defrost: n > 0 ? def / n : 0,
+            outdoor: end(out),
+            room: end(room)
+        };
+    }
+
     function cycles(m, starts) {
-        // COP and outdoor temperature of each defrost cycle, from one defrost start to the next, the defrost counted in
+        // COP, outdoor temperature and length (minutes) of each defrost cycle, from one defrost start to the next, the
+        // defrost counted in
         var d = m.d,
             out = [];
         for (var j = 0; j + 1 < starts.length; j++) {
@@ -427,7 +503,8 @@ var Graph = (function () {
                     no++;
                 }
             }
-            if (n > (starts[j + 1] - starts[j]) / 2 && sp > 0 && no) out.push({ outdoor: so / no, cop: sh / sp });
+            if (n > (starts[j + 1] - starts[j]) / 2 && sp > 0 && no)
+                out.push({ outdoor: so / no, cop: sh / sp, min: ((starts[j + 1] - starts[j]) * d.interval) / 60 });
         }
         return out;
     }
@@ -465,6 +542,12 @@ var Graph = (function () {
             if (v.length && (!low || median[j] < low.v)) low = { j: j, min: (a0 + j) / per, v: median[j] };
         }
         return { per: per, a0: a0, lines: lines, median: median, low: low };
+    }
+
+    function base(v, i0, i1) {
+        // The first value from i0 to i1, for a line drawn as its change since the left edge. 0 with none there.
+        for (var i = i0; i <= i1; i++) if (v[i] != null) return v[i];
+        return 0;
     }
 
     function path(t, v, step, x, y, i0, i1, width) {
@@ -523,6 +606,7 @@ var Graph = (function () {
     }
 
     return {
+        FAN: FAN,
         merge: merge,
         prep: prep,
         levelPower: levelPower,
@@ -531,8 +615,10 @@ var Graph = (function () {
         integralByOutdoor: integralByOutdoor,
         integralSlope: integralSlope,
         defrostStarts: defrostStarts,
+        figures: figures,
         cycles: cycles,
         through: through,
+        base: base,
         path: path
     };
 })();
@@ -621,7 +707,7 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
             zoom,
             brush,
             ovB,
-            lane,
+            lanes = [],
             saved = false;
         if (RF < 0) RF = 0;
         if (RF && RF < 5) RF = 5;
@@ -656,6 +742,9 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                 '#graph .an{gap:6px 14px;padding:4px 12px}',
                 '#graph .an p{font-size:12px;color:#52514e;margin:1px 0 2px}',
                 '#graph .an svg{width:100%;height:auto}',
+                '#graph .fig{display:flex;flex-wrap:wrap;gap:8px 26px;padding:4px 12px 8px}',
+                '#graph .fig span{display:block;font-size:12px;color:#52514e}',
+                '#graph .fig b{display:block;font-size:18px;font-variant-numeric:tabular-nums}',
                 '#graph #zb button[aria-pressed=true]{font-weight:bold}'
             ].join('')
         );
@@ -711,24 +800,29 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                         msg.text('Could not read the log: ' + e);
                     });
             });
-        var keys = root.append('div').attr('class', 'keys');
-        Object.keys(SHADE).forEach(function (k) {
-            var s = keys.append('span');
+        function key(to, k) {
+            var s = to.append('span');
             s.append('i').style('background', SHADE[k][0]);
             s.append('span').text(SHADE[k][1]);
+        }
+        var keys = root.append('div').attr('class', 'keys');
+        Object.keys(SHADE).forEach(function (k) {
+            if (k != 'cold') key(keys, k); // Shaded on the log loaded only, and its key is there
         });
         var bar = root.append('div').attr('class', 'bar');
         var ovS = root.append('section').attr('class', 'g'),
             ovH = ovS.append('div').attr('class', 'hd');
         ovH.append('span').attr('class', 'un').text('Log loaded, room temperature');
         ovH.append('span').attr('class', 'hint').text('drag across it to choose the range shown below');
+        key(ovH.append('span').attr('class', 'keys').style('margin', 0), 'cold');
         var ov = ovS.append('svg').attr('font-family', FONT);
         var charts = root.append('div');
         var anS = root.append('section').attr('class', 'g'),
             anH = anS.append('div').attr('class', 'gh');
         anH.append('h2').text('The range shown, summed up');
         anH.append('span').text('These follow the range chosen above.');
-        var an = anS.append('div').attr('class', 'an');
+        var fg = anS.append('div').attr('class', 'fig'),
+            an = anS.append('div').attr('class', 'an');
         root.append('p').text(
             [
                 'One sample every 15 s, kept until a restart.',
@@ -743,6 +837,9 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                 'room, the proportional, plus the integral, which adds up the effective target less the room itself.',
                 'The setpoint the unit is given follows it in steps of 0.5 ℃, and the unit’s own thermostat then works',
                 'on its own room reading less that setpoint.',
+                'The integral is drawn in two parts, each as its change since the left edge of the range shown: what',
+                'the room has made of it, and what cold.ff has moved it by with the outdoor temperature.',
+                'Quiet outdoor and the fan setting have a band of their own when they change in the log loaded.',
                 'Heat request and its integral are watts of heat.',
                 'Heat target is the heat request and the making up, over some hours, for what defrosts cost.',
                 'Heat deficit is the heat target less the heat given so far: demand steps up to make it up.',
@@ -766,8 +863,29 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
         function S(name, v, c, o) {
             return Object.assign({ name: name, v: v, c: c, w: 2 }, o || {});
         }
+        function laneOn(ln) {
+            // One that says little while it stays as it is has a band only when it changes in the log
+            return ln.runs.some(function (r) {
+                return !ln.vary || r.v != ln.runs[0].v;
+            });
+        }
         function groupsFor(m) {
-            var d = m.d;
+            var d = m.d,
+                dem = any({ v: m.heatw }), // Demand control, or heating off, somewhere in the log
+                ws = m.levels.map(function (k) {
+                    return m.tab[k];
+                }),
+                w0 = d3.min(ws),
+                w1 = d3.max(ws),
+                quiet = {
+                    unit: 'Quiet outdoor',
+                    hint: 'in target control, darker where it is off',
+                    runs: m.quietRuns,
+                    vary: 1,
+                    ix: function (v) {
+                        return v == 'on' ? 3 : 9;
+                    }
+                };
             var g = [
                 {
                     title: 'Room',
@@ -780,7 +898,7 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                             series: [
                                 S('Room', m.room, C.red),
                                 S('Target', m.target, C.blue, { step: 1 }),
-                                S('Effective target', m.effective, C.blue, { step: 1, dash: '5 4', w: 1.5 }),
+                                S('Effective target', m.effshow, C.blue, { step: 1, dash: '5 4', w: 1.5 }),
                                 S('Average room', m.avg, C.violet)
                             ]
                         },
@@ -789,30 +907,34 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                 },
                 {
                     title: 'Setpoint wanted and given',
-                    sub: 'Target control. The setpoint given follows the setpoint asked for in steps of 0.5 ℃.',
+                    sub:
+                        'Target control. The setpoint given follows the setpoint asked for in steps of 0.5 ℃. ' +
+                        'Change is since the left edge.',
                     strips: [
                         {
                             unit: 'Setpoint, ' + U,
-                            h: 200,
+                            h: 150,
                             dp: 2,
                             marks: 'cold',
                             series: [
                                 S('Setpoint asked for', m.asked, C.orange),
-                                S('Integral', m.cint, C.orange, { dash: '5 4', w: 1.5 }),
-                                S('Feed-forward', m.cffto, C.orange, { lo: m.cnoff, gap: 1 }),
-                                S('Integral without feed-forward', m.cnoff, C.muted, { w: 1.5 }),
                                 S('Setpoint', m.coldset, C.ink, { step: 1, w: 1.5 })
                             ]
                         },
                         {
-                            unit: 'Proportional, ' + U,
-                            h: 96,
+                            // What the setpoint asked for is made of. The integral's two parts have no zero of their
+                            // own, so they are drawn as the change since the left edge.
+                            unit: 'Setpoint parts, ' + U,
+                            h: 150,
                             dp: 2,
-                            one: 1,
                             zero: 1,
-                            wash: 1,
-                            series: [S('Proportional', m.cprop, C.muted)]
+                            series: [
+                                S('Proportional', m.cprop, C.muted),
+                                S('Integral from the room, change', m.croom, C.green, { base: 1 }),
+                                S('Feed-forward, change', m.cff, C.orange, { base: 1 })
+                            ]
                         },
+                        { unit: 'Outdoor, ' + U, h: 96, dp: 1, one: 1, series: [S('Outdoor', m.couts, C.blue)] },
                         {
                             unit: 'Unit room less setpoint, ' + U,
                             h: 96,
@@ -824,8 +946,10 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                     ]
                 },
                 {
-                    title: 'Heat wanted and given',
-                    sub: 'Watts of heat. The demand level line is what the controller takes the level in use to give.',
+                    title: dem ? 'Heat wanted and given' : 'Heat given',
+                    sub: dem
+                        ? 'Watts of heat. The demand level line is what the controller takes the level in use to give.'
+                        : 'Watts of heat, an estimate from the readings of the air side.',
                     strips: [
                         {
                             unit: 'W of heat',
@@ -855,8 +979,18 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                 },
                 {
                     title: 'Compressor side',
-                    sub: 'What the unit was told and what it drew.',
-                    lane: 1,
+                    sub: dem || laneOn(quiet) ? 'What the unit was told and what it drew.' : 'What the unit drew.',
+                    lanes: [
+                        {
+                            unit: 'Demand level',
+                            hint: 'darker for more watts in demand.table',
+                            runs: m.levRuns,
+                            ix: function (v) {
+                                return w1 > w0 ? Math.round(((m.tab[v] - w0) * (RAMP.length - 1)) / (w1 - w0)) : 6;
+                            }
+                        },
+                        quiet
+                    ],
                     strips: [
                         {
                             unit: 'W of electricity',
@@ -881,13 +1015,20 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                 {
                     title: 'Air side',
                     sub: 'The three readings the heat output estimate is made from.',
-                    strips: [
+                    lanes: [
                         {
-                            unit: U,
-                            h: 170,
-                            dp: 1,
-                            series: [S('Liquid', m.liquid, C.violet), S('Unit room', m.intake, C.orange)]
-                        },
+                            unit: 'Fan setting',
+                            hint: 'darker for faster',
+                            runs: m.fanRuns,
+                            vary: 1,
+                            ix: function (v) {
+                                return v == 'auto' ? -1 : v == 'quiet' ? 1 : 1 + 2 * v;
+                            }
+                        }
+                    ],
+                    strips: [
+                        { unit: 'Liquid, ' + U, h: 150, dp: 1, one: 1, series: [S('Liquid', m.liquid, C.violet)] },
+                        { unit: 'Unit room, ' + U, h: 96, dp: 1, one: 1, series: [S('Unit room', m.intake, C.orange)] },
                         { unit: 'Fan, rpm', h: 96, dp: 0, one: 1, zero: 1, series: [S('Fan', d.fan, C.green)] }
                     ]
                 },
@@ -957,9 +1098,9 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                       .toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp })
                       .replace(/,/g, ' ');
         }
-        function bands(g, top, h) {
+        function bands(g, top, h, runs) {
             // Shading of the states
-            var r = M.runs.filter(function (r) {
+            var r = runs.filter(function (r) {
                     return r.b > dom[0] && r.a < dom[1];
                 }),
                 s = g.selectAll('rect').data(r);
@@ -1033,11 +1174,15 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
             var vis = cfg.series.filter(function (se) {
                 return !se.off;
             });
+            cfg.series.forEach(function (se) {
+                se.b = se.base ? Graph.base(se.v, I0, I1) : 0; // Drawn as the change since the left edge
+            });
             vis.forEach(function (se) {
                 // The scale fits what is in the range shown
                 for (var i = I0; i <= I1; i++) {
                     var v = se.v[i];
                     if (v != null) {
+                        v -= se.b;
                         if (v < lo) lo = v;
                         if (v > hi) hi = v;
                     }
@@ -1070,7 +1215,7 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                 .attr('y', top)
                 .attr('width', pw)
                 .attr('height', bot - top);
-            bands(s.gB, top, bot - top);
+            bands(s.gB, top, bot - top, M.runs);
             var ty = s.gY.selectAll('g').data(y.ticks(n));
             ty.exit().remove();
             var te = ty.enter().append('g');
@@ -1142,7 +1287,19 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                     return se.lo ? 0.15 : se.alpha || 1;
                 })
                 .attr('d', function (se) {
-                    if (!se.lo) return Graph.path(M.t, se.v, se.step, px, y, I0, I1, pw);
+                    if (!se.lo)
+                        return Graph.path(
+                            M.t,
+                            se.v,
+                            se.step,
+                            px,
+                            function (v) {
+                                return y(v - se.b);
+                            },
+                            I0,
+                            I1,
+                            pw
+                        );
                     var area = d3
                         .area()
                         .defined(function (i) {
@@ -1207,20 +1364,15 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                     return cfg.marks == k.mode ? k.s : '';
                 });
         }
-        function drawLane() {
-            // The demand level as a band, darker for more watts in demand.table, named where the name fits
-            if (!lane) return;
+        function drawLane(ln) {
+            // What the unit was told as a band: the demand level, darker for more watts in demand.table, quiet outdoor
+            // or the fan setting. Named where the name fits, and grey where it has no place on the ramp.
             var h = 24,
-                r = M.levRuns.filter(function (r) {
+                r = ln.cfg.runs.filter(function (r) {
                     return r.b > dom[0] && r.a < dom[1];
                 });
-            var ws = M.levels.map(function (k) {
-                    return M.tab[k];
-                }),
-                w0 = d3.min(ws),
-                w1 = d3.max(ws);
-            lane.attr('width', W).attr('height', h);
-            var g = lane.selectAll('g').data(r);
+            ln.svg.attr('width', W).attr('height', h);
+            var g = ln.svg.selectAll('g').data(r);
             g.exit().remove();
             var e = g.enter().append('g');
             e.append('rect');
@@ -1233,7 +1385,7 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                 return Math.max(1, Math.min(L + pw, px(r.b)) - x0(r) - 1);
             }
             function ix(r) {
-                return w1 > w0 ? Math.round(((M.tab[r.v] - w0) * (RAMP.length - 1)) / (w1 - w0)) : 6;
+                return ln.cfg.ix(r.v);
             }
             g.select('rect')
                 .attr('x', x0)
@@ -1241,7 +1393,7 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                 .attr('height', h - 6)
                 .attr('width', wd)
                 .attr('fill', function (r) {
-                    return RAMP[ix(r)];
+                    return ix(r) < 0 ? C.grid : RAMP[ix(r)];
                 });
             g.select('text')
                 .attr('x', function (r) {
@@ -1262,7 +1414,7 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
             I0 = Math.max(0, first(M.t, dom[0]) - 1);
             I1 = Math.min(M.k - 1, first(M.t, dom[1]));
             strips.forEach(drawStrip);
-            drawLane();
+            lanes.forEach(drawLane);
             hover();
             zb.selectAll('button').attr('aria-pressed', function () {
                 var s = +this.dataset.s * 1000;
@@ -1298,18 +1450,15 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                     .merge(c)
                     .attr('cx', x)
                     .attr('cy', function (se) {
-                        return s.y(se.v[i]);
+                        return s.y(se.v[i] - se.b);
                     })
                     .attr('fill', function (se) {
                         return se.c;
                     });
                 s.cfg.series.forEach(function (se) {
                     var t = num(se.v[i], s.cfg.dp);
-                    if (se.lo && se.v[i] != null) {
-                        // A band: its edges, or how far the upper is from the lower
-                        var gap = se.v[i] - se.lo[i];
-                        t = se.gap ? (gap > 0 ? '+' : '') + num(gap, s.cfg.dp) : num(se.lo[i], s.cfg.dp) + '–' + t;
-                    }
+                    if (se.lo && se.v[i] != null) t = num(se.lo[i], s.cfg.dp) + '–' + t; // A band
+                    if (se.base && se.v[i] != null) t = signed(se.v[i] - se.b, s.cfg.dp);
                     se.val.text(se.off ? '' : t);
                 });
             });
@@ -1318,7 +1467,7 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
             if (M.lev[i] != null) parts.push('demand ' + M.lev[i]);
             else if (d.demand[i] != null && M.st(i) != 'off')
                 parts.push('demand ' + d.demand[i] + (d.quiet[i] ? ', quiet outdoor' : ''));
-            if (d.fanset[i] != null) parts.push('fan ' + ['auto', 1, 2, 3, 4, 5, 'quiet'][d.fanset[i]]);
+            if (d.fanset[i] != null) parts.push('fan ' + Graph.FAN[d.fanset[i]]);
             if (M.tune(i)) parts.push(M.tune(i));
             bar.text('');
             bar.append('b').text((H == null ? 'Latest shown, ' : '') + timeFmt(M.t[i], 1));
@@ -1367,7 +1516,7 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                 keep = dom;
             ov.attr('width', W).attr('height', h).selectAll('*').remove();
             dom = [T0, T1];
-            bands(ov.append('g'), 4, h - 22);
+            bands(ov.append('g'), 4, h - 22, M.ovRuns);
             var lo = d3.min(M.room),
                 hi = d3.max(M.room);
             var y = d3
@@ -1521,17 +1670,73 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                 .attr('fill', C.muted)
                 .text(s);
         }
-        function dot(svg, x, y) {
+        function dot(svg, x, y, c) {
             svg.append('circle')
                 .attr('cx', x)
                 .attr('cy', y)
                 .attr('r', 4.5)
-                .attr('fill', C.blue)
+                .attr('fill', c || C.blue)
                 .attr('stroke', '#fff')
                 .attr('stroke-width', 2);
         }
+        function signed(v, dp) {
+            return (v < 0 ? '−' : '+') + num(Math.abs(v), dp);
+        }
+        function figures() {
+            // The range in figures, each with its name above and a note below. None for what the log has none of.
+            var f = Graph.figures(M, I0, I1);
+            fg.selectAll('*').remove();
+            [
+                ['Electricity', f.kwh, num(f.kwh, 1) + ' kWh', 'in ' + num(f.hours, 1) + ' h'],
+                ['Heat given', f.heat, num(f.heat, 1) + ' kWh', 'an estimate'],
+                ['COP', f.cop, num(f.cop, 2), 'the defrosts counted in'],
+                ['Defrosts', f.defrosts, f.defrosts, num(f.defrost * 100, 0) + ' % of the time'],
+                [
+                    'Outdoor, mean',
+                    f.outdoor,
+                    f.outdoor && num(f.outdoor.mean, 1) + ' ' + U,
+                    f.outdoor && 'from ' + num(f.outdoor.lo, 1) + ' to ' + num(f.outdoor.hi, 1)
+                ],
+                [
+                    'Room less target, mean',
+                    f.room,
+                    f.room && signed(f.room.mean, 2) + ' ' + U,
+                    f.room && 'from ' + signed(f.room.lo, 2) + ' to ' + signed(f.room.hi, 2)
+                ]
+            ].forEach(function (t) {
+                if (t[1] == null) return;
+                var e = fg.append('div');
+                e.append('span').text(t[0]);
+                e.append('b').text(String(t[2]).replace(/-/g, '−'));
+                e.append('span').text(t[3].replace(/-/g, '−'));
+            });
+        }
+        function byOutdoor(svg, pts, yl, val, lo, cap) {
+            // A dot for each defrost cycle of pts, val of it by its outdoor temperature, on a scale from lo or from a
+            // little under the least, and to cap at most: a dot above that is drawn at the top
+            var ex = d3.extent(pts, function (p) {
+                    return p.outdoor;
+                }),
+                ey = d3.extent(pts, val);
+            var x = d3
+                .scaleLinear()
+                .domain([ex[0] - 0.5, ex[1] + 0.5])
+                .nice(5)
+                .range([PL, PW - PR]);
+            var y = d3
+                .scaleLinear()
+                .domain([lo != null ? lo : Math.max(0, ey[0] - 0.3), Math.min(ey[1] + 0.3, cap || Infinity)])
+                .nice(5)
+                .range([PH - PB, PT])
+                .clamp(true);
+            axes(svg, x, y, 'Outdoor, ' + U, yl, x.ticks(5));
+            pts.forEach(function (p) {
+                dot(svg, x(p.outdoor), y(val(p)));
+            });
+        }
         function summary() {
             an.selectAll('*').remove();
+            figures();
             var md = Graph.modes(M, I0, I1); // The panels of a control only if it ran in the range
             if (md.demand) levelPanel();
             if (md.cold) coldPanels();
@@ -1542,27 +1747,21 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                 'Each dot is one defrost cycle, from one defrost to the next, the defrost counted in.'
             );
             if (pts.length < 2) empty(svg, 'Needs at least three defrosts in the range');
-            else {
-                var ex = d3.extent(pts, function (p) {
-                        return p.outdoor;
-                    }),
-                    ey = d3.extent(pts, function (p) {
-                        return p.cop;
-                    });
-                var x2 = d3
-                    .scaleLinear()
-                    .domain([ex[0] - 0.5, ex[1] + 0.5])
-                    .nice(5)
-                    .range([PL, PW - PR]);
-                var y2 = d3
-                    .scaleLinear()
-                    .domain([Math.max(0, ey[0] - 0.3), ey[1] + 0.3])
-                    .nice(5)
-                    .range([PH - PB, PT]);
-                axes(svg, x2, y2, 'Outdoor, ' + U, 'COP', x2.ticks(5));
-                pts.forEach(function (p) {
-                    dot(svg, x2(p.outdoor), y2(p.cop));
+            else
+                byOutdoor(svg, pts, 'COP', function (p) {
+                    return p.cop;
                 });
+            svg = panel(
+                'Time between defrosts by outdoor temperature',
+                'Each dot is one defrost cycle: the minutes from the start of one defrost to the start of the next. ' +
+                    'One of more than three times the median is drawn at the top.'
+            );
+            if (pts.length < 2) empty(svg, 'Needs at least three defrosts in the range');
+            else {
+                var mins = function (p) {
+                    return p.min;
+                };
+                byOutdoor(svg, pts, 'Minutes', mins, 0, 3 * d3.median(pts, mins));
             }
             svg = panel(
                 'Room temperature through a defrost',
@@ -1769,8 +1968,9 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
             var pts = Graph.integralByOutdoor(M, I0, I1);
             svg = panel(
                 'Integral by outdoor temperature',
-                'Target control: each dot is one hour, the means over it. Where the setpoint settles for the ' +
-                    'weather. The slope of the line is a figure for cold.ff: above cold.ff, raise it; below, lower it.'
+                'Target control: each dot is one hour, the means over it, later hours darker and joined in order. ' +
+                    'Where the setpoint settles for the weather. The slope of the black line is a figure for ' +
+                    'cold.ff: above cold.ff, raise it; below, lower it.'
             );
             if (!pts.length) empty(svg, 'No hour of target control with its integral in this range');
             else {
@@ -1791,6 +1991,17 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                     .nice(5)
                     .range([PH - PB, PT]);
                 axes(svg, x2, y2, 'Outdoor, ' + U, 'Integral, ' + U, x2.ticks(5));
+                // The integral runs behind the weather, which shows as a loop: the hours are joined in order, where
+                // one follows the other
+                var join = '';
+                pts.forEach(function (p, j) {
+                    join +=
+                        (j && p.t - pts[j - 1].t == 36e5 ? 'L' : 'M') +
+                        x2(p.outdoor).toFixed(1) +
+                        ',' +
+                        y2(p.integral).toFixed(1);
+                });
+                svg.append('path').attr('d', join).attr('fill', 'none').attr('stroke', C.muted).attr('opacity', 0.7);
                 var fit = Graph.integralSlope(pts, F ? 5.4 : 3); // Over 3 ℃ of weather or more
                 if (fit) {
                     svg.append('line')
@@ -1812,8 +2023,13 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                                 (' ' + U + ' per ' + U + ' colder')
                         );
                 }
-                pts.forEach(function (p) {
-                    dot(svg, x2(p.outdoor), y2(p.integral));
+                pts.forEach(function (p, j) {
+                    dot(
+                        svg,
+                        x2(p.outdoor),
+                        y2(p.integral),
+                        RAMP[3 + Math.round((9 * j) / Math.max(1, pts.length - 1))]
+                    );
                 });
             }
         }
@@ -1836,7 +2052,7 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
             H = null;
             strips = [];
             plots = [];
-            lane = null;
+            lanes = [];
             msg.text(
                 (saved ? 'Saved log, last ' : 'Last ') +
                     (d.ago[0] >= 172800
@@ -1851,12 +2067,13 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                     gh = sec.append('div').attr('class', 'gh');
                 gh.append('h2').text(g.title);
                 gh.append('span').text(g.sub);
-                if (g.lane && M.levRuns.length) {
+                (g.lanes || []).forEach(function (ln) {
+                    if (!laneOn(ln)) return;
                     var lh = sec.append('div').attr('class', 'hd');
-                    lh.append('span').attr('class', 'un').text('Demand level');
-                    lh.append('span').attr('class', 'hint').text('darker for more watts in demand.table');
-                    lane = sec.append('svg').attr('font-family', FONT);
-                }
+                    lh.append('span').attr('class', 'un').text(ln.unit);
+                    lh.append('span').attr('class', 'hint').text(ln.hint);
+                    lanes.push({ cfg: ln, svg: sec.append('svg').attr('font-family', FONT) });
+                });
                 g.strips.forEach(function (s) {
                     makeStrip(sec, s);
                 });
