@@ -1726,9 +1726,9 @@ static esp_err_t web_graph_json(httpd_req_t *req)
         return ESP_OK;
 #endif
     // The log is read a part at a time, by sample number, so there is no copy of all of it and the columns still
-    // line up while samples are added. A full log gives up its oldest block when it packs the next one: when that is
-    // near, the oldest block is left out.
-    const uint32_t part = 256, spare = 300 / HEATLOG_INTERVAL;
+    // line up while samples are added. A full log gives up its oldest blocks when it packs the next one: what is sent
+    // starts where the log stays held through that, however many blocks it takes.
+    const uint32_t part = 256;
     heatlog_sample_t *s = mallocspi(part * sizeof(*s));
     const size_t size = 4096; // Reply buffer, PSRAM if there is any
     char *buf = mallocspi(size);
@@ -1739,11 +1739,8 @@ static esp_err_t web_graph_json(httpd_req_t *req)
         return ESP_OK;
     }
     xSemaphoreTake(daikin.mutex, portMAX_DELAY);
-    uint32_t begin = heatlog_begin(&heatlog), end = heatlog_end(&heatlog);
-    uint8_t soon = begin && heatlog.count + spare >= heatlog.block; // It has given up blocks before, so it is full
+    uint32_t begin = heatlog_stable(&heatlog), end = heatlog_end(&heatlog);
     xSemaphoreGive(daikin.mutex);
-    if (soon && end - begin > heatlog.block)
-        begin += heatlog.block;
     // All of that is sent unless the query asks for less: span=S for the last S seconds, since=N for the samples from
     // number N on (the page asks for the ones it has not got yet, see graph.js)
     uint32_t oldest = begin;
@@ -1764,7 +1761,7 @@ static esp_err_t web_graph_json(httpd_req_t *req)
             }
         }
     }
-    uint32_t n = end - begin, at = n, got = 0; // s holds got samples from sample at of the n
+    uint32_t n = end - begin, at = n, got = 0; // s holds got samples from sample at + gone of the n
     uint32_t now = uptime();
     size_t len = 0;
     // Gzipped if the client takes that and there is PSRAM for it: the log is long and much the same all through
@@ -1816,21 +1813,21 @@ static esp_err_t web_graph_json(httpd_req_t *req)
             httpd_resp_send_chunk(req, (char *)tail, sizeof(tail));
         }
     }
-    uint32_t want = 0; // The field being sent: the log is packed by field, so only that one is unpacked
+    uint32_t want = 0, gone = 0; // The field being sent: the log is packed by field, so only that one is unpacked
     void only(size_t offset)
     {
         want = heatlog_field(offset);
         at = n; // Nothing read
     }
     const heatlog_sample_t *get(uint32_t i)
-    { // Sample i of the n, the field asked for only. NULL if it has been overwritten after all
+    { // Sample i of the n, the field asked for only. NULL if it is no longer held after all
         if (i < at || i >= at + part) {
             at = i;
             xSemaphoreTake(daikin.mutex, portMAX_DELAY);
-            got = heatlog_read_fields(&heatlog, begin + i, s, n - i < part ? n - i : part, want);
+            got = heatlog_read_fields(&heatlog, begin + i, s, n - i < part ? n - i : part, want, &gone);
             xSemaphoreGive(daikin.mutex);
         }
-        return i - at < got ? &s[i - at] : NULL;
+        return i - at >= gone && i - at - gone < got ? &s[i - at - gone] : NULL;
     }
     void out(const char *f, ...)
     { // Each item is short, send when the buffer is nearly full

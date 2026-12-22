@@ -6,6 +6,7 @@ Every user-visible change in Säädin since it was forked from upstream Faikout,
 
 - The heating log holds weeks, not 5 days, in the same memory. The newest hour is held as it was, and each hour before it packed: every value as its change from the sample before, and a value that stays as it is in two bytes however long it stays. A sample then takes 6 to 9 bytes in place of 48. Measured on logs of a real device, the 1.4 MB a board with PSRAM gives the log hold about 5 weeks of target control or 3 to 4 weeks of demand control. Nothing is rounded: what the graph page and `/graph.json` get is what was logged.
   - When the log is full the oldest hour makes way, where it used to be the oldest sample.
+  - `/graph.json` and the graph page get all of the log but its oldest part, as much as the next hour would take if it packed as large as it can. That much is still held when the next hour is packed, however many hours make way for it, so none of a reply goes while it is sent and the page's oldest sample does not jump on and back. It is 1.3% of the log with PSRAM, and a third of it without.
   - Boards without PSRAM keep some 8 hours in the memory that held 1.5 hours, packed 15 minutes at a time.
   - The graph page has *2 weeks* and *1 week* under *Show*, hidden like the rest while the log is shorter. *All* of a log of weeks is a large download; the page still loads the last 12 hours at first.
   - As before, the log is lost when the device restarts.

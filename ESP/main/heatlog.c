@@ -136,14 +136,37 @@ static void unpack_field(const uint8_t *p, uint32_t n, int f, uint32_t from, uin
     }
 }
 
-static int clash(const heatlog_t *l, uint32_t pos, uint32_t len)
-{ // Is any block held in the bytes from pos on
-    for (uint32_t i = 0; i < l->blocks; i++) {
+static uint32_t worst(uint32_t block)
+{ // The most bytes a block can pack to: each sample a change as large as the field can make, a run never shorter
+    uint32_t len = 0;
+    for (int f = 0; f < HEATLOG_FIELDS; f++) {
+        uint32_t flen = block * put(NULL, field[f].size == 4 ? ~0u : (2u << (8 * field[f].size)) - 1);
+        len += put(NULL, flen) + flen;
+    }
+    return len;
+}
+
+static int clash(const heatlog_t *l, uint32_t k, uint32_t pos, uint32_t len)
+{ // Is any block held, but for the oldest k, in the bytes from pos on
+    for (uint32_t i = k; i < l->blocks; i++) {
         const heatlog_block_t *b = &l->index[(l->first + i) % l->slots];
         if (b->off < pos + len && pos < b->off + b->len)
             return 1;
     }
     return 0;
+}
+
+static uint32_t where(const heatlog_t *l, uint32_t len)
+{ // Where a block of len bytes packed next goes: in one piece
+    return l->head + len <= l->size ? l->head : 0;
+}
+
+static uint32_t evict(const heatlog_t *l, uint32_t len)
+{ // How many of the oldest blocks make way for a block of len bytes packed next. A shorter block never takes more.
+    uint32_t pos = where(l, len), k = 0;
+    while (k < l->blocks && (l->blocks - k == l->slots || clash(l, k, pos, len)))
+        k++;
+    return k;
 }
 
 static void pack(heatlog_t *l)
@@ -154,15 +177,13 @@ static void pack(heatlog_t *l)
         len += put(NULL, flen[f]) + flen[f];
     }
     l->count = 0;
-    if (len > l->size) { // No room for it at all: with it gone nothing older can stay
+    if (len > l->size) { // No room for it at all: with it gone nothing older can stay (heatlog_init leaves room)
         l->blocks = 0;
         return;
     }
-    uint32_t pos = l->head + len <= l->size ? l->head : 0; // In one piece
-    while (l->blocks && (l->blocks == l->slots || clash(l, pos, len))) {
-        l->first = (l->first + 1) % l->slots;
-        l->blocks--;
-    }
+    uint32_t pos = where(l, len), k = evict(l, len);
+    l->first = (l->first + k) % l->slots;
+    l->blocks -= k;
     heatlog_block_t *b = &l->index[(l->first + l->blocks++) % l->slots];
     b->off = pos;
     b->len = len;
@@ -231,8 +252,12 @@ void heatlog_init(heatlog_t *l, void *buf, uint32_t size, uint32_t block)
     if (!buf || !block || size <= raw)
         return;
     // A slot for each block the rest could hold at 2 bytes a sample, which is less than a block of samples that
-    // all change takes
-    uint32_t slots = (size - raw) / (block * 2 + sizeof(heatlog_block_t));
+    // all change takes, but not so many that a block packed as large as it can be has no room
+    uint32_t slots = (size - raw) / (block * 2 + sizeof(heatlog_block_t)), most = worst(block);
+    if (size - raw < most + sizeof(heatlog_block_t))
+        return;
+    if (slots > (size - raw - most) / sizeof(heatlog_block_t))
+        slots = (size - raw - most) / sizeof(heatlog_block_t);
     if (!slots)
         return;
     l->sample = buf;
@@ -283,9 +308,21 @@ uint32_t heatlog_field(size_t offset)
     return 0;
 }
 
-uint32_t heatlog_read_fields(const heatlog_t *l, uint32_t seq, heatlog_sample_t *out, uint32_t max, uint32_t fields)
+uint32_t heatlog_stable(const heatlog_t *l)
+{ // The blocks that would make way for the next block packed as large as it can be: it then takes no more
+    return heatlog_begin(l) + evict(l, worst(l->block)) * l->block;
+}
+
+uint32_t heatlog_read_fields(const heatlog_t *l, uint32_t seq, heatlog_sample_t *out, uint32_t max, uint32_t fields,
+                             uint32_t *gone)
 {
-    uint32_t begin = heatlog_begin(l), c = 0;
+    uint32_t begin = heatlog_begin(l), c = 0, g = seq < begin ? begin - seq : 0;
+    if (g > max)
+        g = max;
+    if (gone)
+        *gone = g;
+    seq += g;
+    max -= g;
     if (seq < begin || seq >= l->total)
         return 0;
     while (c < max && seq + c < l->total) {
@@ -312,7 +349,7 @@ uint32_t heatlog_read_fields(const heatlog_t *l, uint32_t seq, heatlog_sample_t 
 
 uint32_t heatlog_read(const heatlog_t *l, uint32_t seq, heatlog_sample_t *out, uint32_t max)
 {
-    return heatlog_read_fields(l, seq, out, max, ~0u);
+    return seq < heatlog_begin(l) ? 0 : heatlog_read_fields(l, seq, out, max, ~0u, NULL);
 }
 
 float heatlog_heatout(float flow, float out, float intake)
