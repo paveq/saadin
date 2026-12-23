@@ -367,6 +367,15 @@ def test_graph_pb_blocks_read_as_graph_json(d):
     assert got["seq"] == 8 and got["ago"] == [] and got["room"] == []
 
 
+def test_graph_pb_sample_later_than_now_is_a_small_negative_age(d):
+    """The device sends no sample later than the reply's now; a reply that did shows it as such, not 136 years ago"""
+    head = {"interval": 15, "table": "", "boot": 7, "begin": 0, "now": 1000, "states": ["off"], "subs": [""]}
+    cols = {c: pack([0]) for c in graphpb.COLUMNS}
+    cols["t"] = pack([1003], 15)
+    ago = graphpb.to_json(head, [(0, 1, cols)])["ago"]
+    assert ago == [-3], ago
+
+
 def test_pull_takes_graph_json_from_older_firmware(d):
     """/graph.pb first; only a 404 for it, older firmware, falls back to /graph.json"""
     raw, asked = make_raw(1), []

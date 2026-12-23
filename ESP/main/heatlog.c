@@ -376,20 +376,19 @@ static uint32_t head(const heatlog_t *l, uint8_t *o, const char *table, uint32_t
     return n;
 }
 
-static uint32_t block(const heatlog_t *l, uint32_t k, uint32_t seq, uint32_t n, uint8_t *o)
-{ // Block k of those held as a Block message, its first sample seq, its packed fields as they are
-    // Block k == blocks is the samples not packed yet, packed here
-    const uint8_t *data = k < l->blocks ? l->pack + l->index[(l->first + k) % l->slots].off : NULL;
+static uint32_t block(const uint8_t *data, const heatlog_sample_t *s, uint32_t seq, uint32_t n, uint8_t *o)
+{ // n samples from number seq as a Block message: a packed block's fields as they are at data, or if data is NULL the
+    // samples at s, packed here
     uint32_t flen[HEATLOG_FIELDS], len = pb_uint(o, 1, seq);
     len += pb_uint(AT(o, len), 2, n);
     for (int f = 0; f < HEATLOG_FIELDS; f++)
-        flen[f] = data ? get(&data) : pack_field(l->sample, n, f, NULL);
+        flen[f] = data ? get(&data) : pack_field(s, n, f, NULL);
     for (int f = 0; f < HEATLOG_FIELDS; f++) {
         len += pb_len(AT(o, len), f + 3, flen[f]);
         if (o && data)
             memcpy(o + len, data, flen[f]);
         else if (o)
-            pack_field(l->sample, n, f, o + len);
+            pack_field(s, n, f, o + len);
         if (data)
             data += flen[f];
         len += flen[f];
@@ -397,26 +396,49 @@ static uint32_t block(const heatlog_t *l, uint32_t k, uint32_t seq, uint32_t n, 
     return len;
 }
 
-uint32_t heatlog_pb_head(const heatlog_t *l, uint8_t *o, uint32_t max, const char *table, uint32_t boot, uint32_t now)
-{
-    uint32_t len = head(l, NULL, table, boot, now);
+static uint32_t block_field(const uint8_t *data, const heatlog_sample_t *s, uint32_t seq, uint32_t n, uint8_t *o,
+                            uint32_t max)
+{ // That as a block field of HeatLog, written at o if it fits in max
+    uint32_t msg = block(data, s, seq, n, NULL), len = pb_len(NULL, 9, msg) + msg;
     if (len <= max)
-        head(l, o, table, boot, now);
+        block(data, s, seq, n, o + pb_len(o, 9, msg));
     return len;
 }
 
-uint32_t heatlog_pb_block(const heatlog_t *l, uint32_t seq, uint8_t *o, uint32_t max, uint32_t *next)
+uint32_t heatlog_reply_start(heatlog_reply_t *r, const heatlog_t *l, uint32_t first, uint8_t *o, uint32_t max,
+                             const char *table, uint32_t boot, uint32_t now)
+{
+    uint32_t len = head(l, NULL, table, boot, now);
+    r->seq = r->end = r->count = 0;
+    if (len > max)
+        return len; // Nothing to send
+    head(l, o, table, boot, now);
+    r->end = l->total - l->count; // A packed block changes no more: those up to here are sent from the log
+    r->seq = first < r->end ? first : r->end;
+    r->count = first < l->total ? l->count : 0; // Those not packed yet change as samples are kept: copied as they are
+    memcpy(r->sample, l->sample, r->count * sizeof(*r->sample));
+    return len;
+}
+
+uint32_t heatlog_reply_next(heatlog_reply_t *r, const heatlog_t *l, uint8_t *o, uint32_t max)
 {
     uint32_t begin = heatlog_begin(l);
-    if (seq < begin)
-        seq = begin; // Gone: the oldest held
-    if (seq >= l->total)
-        return 0;
-    uint32_t k = (seq - begin) / l->block, first = begin + k * l->block, n = k < l->blocks ? l->block : l->count;
-    uint32_t msg = block(l, k, first, n, NULL), len = pb_len(NULL, 9, msg) + msg;
-    *next = first + n;
+    if (r->seq < begin)
+        r->seq = begin; // Gone: the oldest held
+    if (r->seq >= r->end)
+        return 0; // Not a block packed after the start, nor the samples kept since
+    uint32_t k = (r->seq - begin) / l->block, first = begin + k * l->block;
+    uint32_t len = block_field(l->pack + l->index[(l->first + k) % l->slots].off, NULL, first, l->block, o, max);
     if (len <= max)
-        block(l, k, first, n, o + pb_len(o, 9, msg));
+        r->seq = first + l->block;
+    return len;
+}
+
+uint32_t heatlog_reply_last(heatlog_reply_t *r, uint8_t *o, uint32_t max)
+{
+    uint32_t len = r->count ? block_field(NULL, r->sample, r->end, r->count, o, max) : 0;
+    if (len <= max)
+        r->count = 0;
     return len;
 }
 

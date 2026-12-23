@@ -1101,6 +1101,18 @@ function fails(f) {
     check('decode: a block that starts before the end of the one before gives the rest', holds(over, 100, 440));
     const none = G.decode(encode({ begin: 5000 }, []), AT);
     check('decode: no blocks', none.n == 0 && none.seq == 5000 && none.room.length == 0 && none.t.length == 0);
+    // The device sends no sample later than now. One that did would be a little after the reply arrived, no more
+    const late = G.decode(encode({ begin: 96, now: val('t', 104) - 3 }, [blk(100, 5)]), AT);
+    check(
+        'decode: a sample later than now is that much after the reply arrived',
+        holds(late, 100, 5) && late.epoch + late.t[4] * 1000 == AT + 3000
+    );
+    const held = G.decode(encode({ begin: 96, now: val('t', 104) - 18 }, [blk(96, 4)]), AT - 15000),
+        joined = G.merge(held, late, 600);
+    check(
+        'merge: and so in the log held',
+        joined.n == 9 && joined.seq == 96 && joined.epoch + joined.t[8] * 1000 == AT + 3000
+    );
 }
 
 // Runs: a value that stays for more than 127 samples has a run of two bytes

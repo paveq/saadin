@@ -72,7 +72,7 @@ def to_json(head, blocks):
             rows[c] += [value(c, v) for v in cols[c][max(skip, 0):]]
     out = {"interval": head["interval"], "table": head["table"], "boot": head["boot"], "begin": head["begin"],
            "seq": head["begin"] if seq is None else seq,
-           "ago": [(head["now"] - t) & 0xFFFFFFFF for t in rows["t"]]}
+           "ago": [head["now"] - t for t in rows["t"]]}  # The device sends none later than now: else a negative age
     out.update((c, rows[c]) for c in JSON_COLUMNS)
     out.update(states=list(head["states"]), subs=list(head["subs"]))
     return out

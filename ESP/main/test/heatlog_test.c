@@ -513,9 +513,9 @@ static const struct {
 typedef struct {
     uint32_t version, interval, boot, begin, now, states, subs, blocks, samples;
     char table[64], state[8][16], sub[8][16];
-    uint32_t seq[64], n[64];  // Of each block
-    heatlog_sample_t s[4096]; // The samples of all the blocks, in order
-    int bad;                  // Not as heatlog.proto has it
+    uint32_t seq[4096], n[4096]; // Of each block
+    heatlog_sample_t s[16384];   // The samples of all the blocks, in order
+    int bad;                     // Not as heatlog.proto has it
 } reply_t;
 
 static uint32_t varint(const uint8_t **p, const uint8_t *end, int *bad)
@@ -637,25 +637,46 @@ static void decode(const uint8_t *p, uint32_t len, reply_t *r)
 
 static uint8_t pb[1 << 20];
 
-static uint32_t whole(const heatlog_t *l, uint32_t seq, uint32_t now, int *big)
-{ // The reply as /graph.pb sends it from sample seq on, at pb: the head, then each block to the end
-    uint32_t len = heatlog_pb_head(l, pb, sizeof(pb), "100:1000", 0xC0FFEE42, now), end = heatlog_end(l);
-    *big = 0;
-    while (seq < end) {
-        uint32_t b = heatlog_pb_block(l, seq, pb + len, sizeof(pb) - len, &seq);
-        if (!b || b > sizeof(pb) - len)
+// A reply step by step, as web_graph_pb in Faikout.c sends it, at pb. between(arg) runs before each step but the first,
+// as the control loop keeps samples while the log is let go between them. seen[] is heatlog_begin as each packed block
+// was asked for, steps how many were asked for.
+typedef struct {
+    void (*between)(void *);
+    void *arg;
+    uint32_t seen[4096], steps;
+    int big; // A block larger than heatlog_pb_most
+} steps_t;
+
+static uint32_t reply(const heatlog_t *l, uint32_t first, uint32_t now, steps_t *st)
+{
+    static heatlog_sample_t newest[1024];
+    heatlog_reply_t r = {.sample = newest};
+    uint32_t len = heatlog_reply_start(&r, l, first, pb, sizeof(pb), "100:1000", 0xC0FFEE42, now), b;
+    st->steps = st->big = 0;
+    while (r.seq < r.end) {
+        if (st->between)
+            st->between(st->arg);
+        st->seen[st->steps++] = heatlog_begin(l);
+        if (!(b = heatlog_reply_next(&r, l, pb + len, sizeof(pb) - len)) || b > sizeof(pb) - len)
             break;
-        *big |= b > heatlog_pb_most(l);
+        st->big |= b > heatlog_pb_most(l);
+        len += b;
+    }
+    if (st->between)
+        st->between(st->arg);
+    if ((b = heatlog_reply_last(&r, pb + len, sizeof(pb) - len)) <= sizeof(pb) - len) {
+        st->big |= b > heatlog_pb_most(l);
         len += b;
     }
     return len;
 }
 
-static uint32_t one(const heatlog_t *l, uint32_t seq, uint32_t *next)
-{ // The head and the block that holds sample seq, at pb. 0 if there is no such block
-    uint32_t len = heatlog_pb_head(l, pb, sizeof(pb), "100:1000", 0xC0FFEE42, 0),
-             b = heatlog_pb_block(l, seq, pb + len, sizeof(pb) - len, next);
-    return b ? len + b : 0;
+static uint32_t whole(const heatlog_t *l, uint32_t first, uint32_t now, int *big)
+{ // The reply from the block of sample first on, with nothing kept while it is sent
+    static steps_t st;
+    uint32_t len = reply(l, first, now, &st);
+    *big = st.big;
+    return len;
 }
 
 static void fill(heatlog_t *l, uint32_t *now, uint32_t *x, uint32_t s, heatlog_sample_t *ref)
@@ -678,6 +699,26 @@ static void fill(heatlog_t *l, uint32_t *now, uint32_t *x, uint32_t s, heatlog_s
         heatlog_add(l, &in, (*now)++);
     if (s)
         heatlog_get(l, &ref[s - 1], 1); // The newest is held as it is: never unpacked here
+}
+
+typedef struct { // Samples kept by fill, as the control loop keeps them
+    heatlog_t *l;
+    uint32_t now, x, s, most; // s the next fill, which keeps sample s - 1; most kept at each step of a reply
+    heatlog_sample_t *ref;    // Each sample kept, by its number
+    uint32_t cap;             // Room in ref
+} feed_t;
+
+static void keep_one(feed_t *f)
+{
+    if (f->s <= f->cap)
+        fill(f->l, &f->now, &f->x, f->s++, f->ref);
+}
+
+static void more(void *arg)
+{ // Up to most samples kept
+    feed_t *f = arg;
+    for (uint32_t n = rnd(&f->x) % (f->most + 1); n--;)
+        keep_one(f);
 }
 
 // The log as protobuf, read back as a client reads it, is the samples as they were kept
@@ -706,20 +747,27 @@ static void test_pb(void)
           r.blocks == 13 && r.seq[0] == 0 && r.seq[12] == 96 && r.n[0] == 8 && r.n[12] == 4);
     CHECK("pb: all of it as it was kept", r.samples == 100 && !memcmp(r.s, ref, 100 * sizeof(*ref)));
     // A reply from inside the log starts at the block that holds its first sample
-    uint32_t next = 0, b = one(&l, 21, &next);
-    CHECK("pb: from inside a block, all of that block", b && next == 24);
-    decode(pb, b, &r);
-    CHECK("pb: that block",
-          !r.bad && r.blocks == 1 && r.seq[0] == 16 && r.n[0] == 8 && !memcmp(r.s, ref + 16, 8 * sizeof(*ref)));
-    b = one(&l, 98, &next);
-    decode(pb, b, &r);
+    decode(pb, whole(&l, 21, now, &big), &r);
+    CHECK("pb: from inside a block, all of that block and on", !r.bad && r.blocks == 11 && r.seq[0] == 16 &&
+                                                                   r.n[0] == 8 && r.samples == 84 &&
+                                                                   !memcmp(r.s, ref + 16, 84 * sizeof(*ref)));
+    decode(pb, whole(&l, 98, now, &big), &r);
     CHECK("pb: from inside the samples not packed yet, all of them",
-          b && next == 100 && !r.bad && r.seq[0] == 96 && r.n[0] == 4 && !memcmp(r.s, ref + 96, 4 * sizeof(*ref)));
-    CHECK("pb: none not yet kept", heatlog_pb_block(&l, 100, pb, sizeof(pb), &next) == 0);
+          !r.bad && r.blocks == 1 && r.seq[0] == 96 && r.n[0] == 4 && !memcmp(r.s, ref + 96, 4 * sizeof(*ref)));
+    decode(pb, whole(&l, 100, now, &big), &r);
+    CHECK("pb: none not yet kept", !r.bad && r.blocks == 0 && r.version == 1);
+    static heatlog_sample_t newest[8];
+    heatlog_reply_t p = {.sample = newest};
     memset(pb, 0x55, 64);
-    CHECK("pb: nothing written if it does not fit",
-          heatlog_pb_block(&l, 0, pb, 10, &next) > 10 && pb[0] == 0x55 && pb[9] == 0x55 &&
-              heatlog_pb_head(&l, pb, 10, "100:1000", 1, 2) > 10 && pb[0] == 0x55);
+    CHECK("pb: nothing written if the head does not fit, and nothing to send",
+          heatlog_reply_start(&p, &l, 0, pb, 10, "100:1000", 1, 2) > 10 && pb[0] == 0x55 && pb[9] == 0x55 &&
+              p.seq == p.end && !p.count && !heatlog_reply_next(&p, &l, pb, sizeof(pb)) &&
+              !heatlog_reply_last(&p, pb, sizeof(pb)));
+    uint32_t len = heatlog_reply_start(&p, &l, 0, pb, sizeof(pb), "100:1000", 1, 2);
+    memset(pb + len, 0x55, 64);
+    CHECK("pb: nor a block, and it is still to send",
+          heatlog_reply_next(&p, &l, pb + len, 10) > 10 && pb[len] == 0x55 && pb[len + 9] == 0x55 && p.seq == 0 &&
+              heatlog_reply_last(&p, pb + len, 10) > 10 && pb[len] == 0x55 && p.count == 4);
     // The first sample asked for
     CHECK("pb: all", heatlog_first(&l, ~0u, 0) == 0);
     CHECK("pb: the last span seconds", heatlog_first(&l, 10 * HEATLOG_INTERVAL, 0) == 90);
@@ -756,11 +804,10 @@ static void test_pb_wrap(void)
     CHECK("pb wrap: from the oldest held", r.begin == begin && r.seq[0] == begin);
     CHECK("pb wrap: all held as it was kept",
           r.samples == end - begin && !memcmp(r.s, ref + begin, r.samples * sizeof(*ref)));
-    uint32_t next, b = one(&l, begin - 3, &next);
-    decode(pb, b, &r);
-    CHECK("pb wrap: a block that has gone, the oldest held", b && !r.bad && r.blocks == 1 && r.seq[0] == begin &&
-                                                                 next == begin + l.block &&
-                                                                 !memcmp(r.s, ref + begin, l.block * sizeof(*ref)));
+    decode(pb, whole(&l, begin - 3, now, &big), &r);
+    CHECK("pb wrap: from a block that has gone, the oldest held",
+          !r.bad && r.seq[0] == begin && r.samples == end - begin &&
+              !memcmp(r.s, ref + begin, r.samples * sizeof(*ref)));
     // A value that stays as it is for more than 128 samples of a block
     uint32_t runs = 0;
     for (uint32_t i = begin + 1, same = 0; i < end; i++) {
@@ -771,7 +818,14 @@ static void test_pb_wrap(void)
     const char *dir = getenv("HEATLOG_PB_OUT");
     if (!dir)
         return;
-    uint32_t len = whole(&l, 0, now, &big);
+    // As web_graph_pb sends it, with samples kept while it is sent, which are not in it
+    static steps_t st;
+    feed_t fd = {.l = &l, .now = now, .x = x, .s = samples, .most = 1, .ref = ref, .cap = sizeof(ref) / sizeof(*ref)};
+    st.between = more;
+    st.arg = &fd;
+    uint32_t count = l.count, len = reply(&l, 0, now, &st);
+    CHECK("pb wrap: samples kept while it was sent, none packed",
+          heatlog_end(&l) > end && heatlog_end(&l) - end < l.block - count && heatlog_begin(&l) == begin);
     char path[512];
     snprintf(path, sizeof(path), "%s/reply.pb", dir);
     FILE *f = fopen(path, "wb");
@@ -806,8 +860,90 @@ static void test_pb_wrap(void)
     CHECK("pb wrap: reply.json written", !fclose(f));
 }
 
+// A reply is the log as it was when it started, however many samples are kept while it is sent and however many blocks
+// are packed and make way meanwhile: no sample later than its now, all from the block of its first sample to the end
+// then, each once and as it was kept, but for blocks that had gone by the time the reply came to them. Over logs of
+// many sizes and block lengths, with a fixed seed.
+static void test_reply(void)
+{
+    static uint64_t buf[4096]; // Aligned as malloc gives it
+    static heatlog_sample_t ref[1 << 17];
+    static reply_t r;
+    static steps_t st;
+    uint32_t x = 20261223, replies = 0, packs = 0, evictions = 0, gaps = 0, refreshes = 0;
+    int bad = 0, head = 1, later = 0, after = 0, twice = 0, held = 0, whole = 1, exact = 1, big = 0;
+    for (int run = 0; run < 48; run++) {
+        // The first a board without PSRAM, as Faikout.c has it, then ones made up
+        uint32_t block = run ? 1 + rnd(&x) % 40 : 900 / HEATLOG_INTERVAL;
+        uint32_t size = run ? block * sizeof(heatlog_sample_t) + rnd(&x) % 9000
+                            : 5400 / HEATLOG_INTERVAL * sizeof(heatlog_sample_t);
+        heatlog_t l;
+        heatlog_init(&l, buf, size, block);
+        if (!l.block)
+            continue; // Too small for a block packed as large as it can be
+        if (run % 5 == 4)
+            l.slots = 2 + rnd(&x) % 4; // As if the buffer had slots for a few blocks only
+        feed_t f = {.l = &l, .now = 1, .x = rnd(&x), .ref = ref, .cap = sizeof(ref) / sizeof(*ref)};
+        keep_one(&f); // Keeps nothing yet
+        for (int k = 0; k < 12; k++) {
+            for (uint32_t n = rnd(&x) % 400; n--;)
+                keep_one(&f);
+            uint32_t begin = heatlog_begin(&l), end = heatlog_end(&l), packed = end - l.count, now = f.now - 1;
+            uint32_t span = rnd(&x) % 3 ? ~0u : rnd(&x) % ((end - begin + 2) * I), ask = rnd(&x) % 4;
+            uint32_t since = ask == 1 ? rnd(&x) % (end + 3) : ask == 2 ? end - rnd(&x) % (l.count + 1) : 0; // A refresh
+            uint32_t first = heatlog_first(&l, span, since);
+            f.most = k % 3 == 0 ? 0 : k % 3 == 1 ? 2 : 2 * l.block; // None, a few, or enough to pack and make way
+            st.between = more;
+            st.arg = &f;
+            decode(pb, reply(&l, first, now, &st), &r);
+            replies++;
+            packs += end - l.count != packed;
+            evictions += heatlog_begin(&l) != begin;
+            refreshes += first >= packed && first < end;
+            big |= st.big;
+            if (r.bad) {
+                bad = 1;
+                continue;
+            }
+            head &= r.now == now && r.begin == begin;
+            uint32_t at = first < end ? begin + (first - begin) / l.block * l.block : end, i = 0; // The next due
+            for (uint32_t b = 0; b < r.blocks; i += r.n[b], at = r.seq[b] + r.n[b], b++) {
+                for (uint32_t j = 0; j < r.n[b]; j++)
+                    later |= r.s[i + j].t > r.now;
+                if (r.seq[b] < at)
+                    twice = 1;
+                else if (r.seq[b] > at) { // Skipped to the oldest held: those before had gone when it was asked for
+                    held |= b >= st.steps || st.seen[b] < r.seq[b];
+                    gaps++;
+                }
+                if (r.seq[b] + r.n[b] > end) {
+                    after = 1; // Kept after the reply started
+                    continue;
+                }
+                exact &= !memcmp(&r.s[i], &ref[r.seq[b]], r.n[b] * sizeof(*ref));
+            }
+            whole &= at == end && (first < end || !r.blocks);
+        }
+    }
+    CHECK("reply: as heatlog.proto has it", !bad);
+    CHECK("reply: the head as it was at the start", head);
+    CHECK("reply: no sample later than its now", !later);
+    CHECK("reply: no sample kept after it started", !after);
+    CHECK("reply: no sample twice, oldest first", !twice);
+    CHECK("reply: nothing left out that was held when the reply came to it", !held);
+    CHECK("reply: to the end as it was at the start", whole);
+    CHECK("reply: each sample as it was kept", exact);
+    CHECK("reply: no block larger than the most", !big);
+    CHECK("reply: blocks packed and made way for while replies were sent, blocks gone before the reply came to them, "
+          "and refreshes",
+          replies > 400 && packs > 50 && evictions > 20 && gaps > 5 && refreshes > 30);
+    printf("reply: %u replies, %u with blocks packed while sent, %u with blocks made way for, %u gaps, %u refreshes\n",
+           replies, packs, evictions, gaps, refreshes);
+}
+
 int main(void)
 {
+    test_reply();
     test_heatout();
     test_read();
     test_empty();

@@ -12,6 +12,11 @@
 //   are uint8 (the low 8 bits), 255 if not known for fanset and quiet.
 // - The units are those of heatlog_sample_t in heatlog.h (temperatures in 0.01 °C and so on), as the JSON of the
 //   heat-review skill's pull.py has them. A sample was now - t seconds before the reply.
+//
+// A reply is the log as it was at now, however long it takes to send: no sample in it is later than now, and none
+// kept after now is in it. Its blocks are oldest first, and no two hold the same sample. Only blocks that the device
+// let go of while it sent the reply, its oldest, may be missing: a block then starts after the end of the one before
+// it, and a client keeps what follows that gap.
 syntax = "proto3";
 
 message HeatLog {
@@ -19,7 +24,7 @@ message HeatLog {
   uint32 interval = 2;        // Seconds per sample (HEATLOG_INTERVAL)
   string table = 3;           // Demand table in use, as heatctl_format_table writes it
   fixed32 boot = 4;           // Random, new each time the device starts: the sample numbers start again
-  uint32 begin = 5;           // Number of the oldest sample the device holds
+  uint32 begin = 5;           // Number of the oldest sample the device held at now
   uint32 now = 6;             // Device uptime (s) when the reply was made, the clock of column t
   repeated string states = 7; // heatctl state names, index = state
   repeated string subs = 8;   // heatctl sub-state names, index = sub

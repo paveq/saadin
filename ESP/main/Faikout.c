@@ -1818,7 +1818,7 @@ static void graph_query(httpd_req_t *req, uint32_t *span, uint32_t *since)
 }
 
 static esp_err_t web_graph_pb(httpd_req_t *req)
-{ // Heating log as protobuf (heatlog.proto): the packed blocks of the log as they are, oldest first, in one pass
+{ // Heating log as protobuf (heatlog.proto): the log as it was when the reply started, oldest first, in one pass
 #ifdef CONFIG_REVK_WEB_AUTH
     if (!web_auth_check(req))
         return ESP_OK;
@@ -1826,36 +1826,42 @@ static esp_err_t web_graph_pb(httpd_req_t *req)
     char text[HEATCTL_LEVELS_MAX * 20];
     graph_table(text, sizeof(text));
     xSemaphoreTake(daikin.mutex, portMAX_DELAY);
-    size_t size = heatlog_pb_most(&heatlog) + sizeof(text) + 256; // A block, or the head
+    size_t keep = heatlog.block * sizeof(heatlog_sample_t),    // The newest samples, copied
+        size = heatlog_pb_most(&heatlog) + sizeof(text) + 256; // A block, or the head
     xSemaphoreGive(daikin.mutex);
-    uint8_t *buf = mallocspi(size);
+    uint8_t *buf = mallocspi(keep + size);
     if (!buf) {
         httpd_resp_send_500(req);
         return ESP_OK;
     }
+    uint8_t *out = buf + keep;
     uint32_t span = ~0u, since = 0;
     graph_query(req, &span, &since);
     httpd_resp_set_type(req, "application/x-protobuf");
     chunked_t c;
     chunked_start(&c, req);
-    // Each block is copied with the log held, and sent once it is let go. One that has gone by the time it is asked
-    // for is skipped to the oldest held. A reply may start before the first sample asked for, at its block.
+    // The head and the samples not packed yet are taken together, so the reply is the log as it was then. The packed
+    // blocks before those change no more: each is copied with the log held, and sent once it is let go. One that has
+    // gone by the time it is asked for is skipped to the oldest held. A reply may start before the first sample asked
+    // for, at its block.
+    heatlog_reply_t r = {.sample = (heatlog_sample_t *)buf};
     xSemaphoreTake(daikin.mutex, portMAX_DELAY);
-    uint32_t seq = heatlog_first(&heatlog, span, since), end = heatlog_end(&heatlog);
-    uint32_t len = heatlog_pb_head(&heatlog, buf, size, text, heatlogboot, uptime());
+    uint32_t len =
+        heatlog_reply_start(&r, &heatlog, heatlog_first(&heatlog, span, since), out, size, text, heatlogboot, uptime());
     xSemaphoreGive(daikin.mutex);
     if (len <= size)
-        chunked_send(&c, buf, len, 0);
-    else
-        end = seq; // Cannot be: the head fits
-    while (seq < end && !c.failed) {
+        chunked_send(&c, out, len, 0);
+    while (r.seq < r.end && !c.failed) {
         xSemaphoreTake(daikin.mutex, portMAX_DELAY);
-        len = heatlog_pb_block(&heatlog, seq, buf, size, &seq);
+        len = heatlog_reply_next(&r, &heatlog, out, size);
         xSemaphoreGive(daikin.mutex);
         if (!len || len > size)
             break;
-        chunked_send(&c, buf, len, 0);
+        chunked_send(&c, out, len, 0);
     }
+    len = heatlog_reply_last(&r, out, size); // As they were at the start: the log is not needed
+    if (len && len <= size)
+        chunked_send(&c, out, len, 0);
     free(buf);
     return chunked_end(&c);
 }
