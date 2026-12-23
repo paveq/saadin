@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = ["protobuf>=7.35.1,<8"]  # As heatlog_pb2.py was made for, see graphpb.py
+# ///
 """Pull the heat log from the device and save it in graph-logs/.
 
-Usage: python3 -I pull.py [--host saadin.local]
+Usage: uv run --script pull.py [--host saadin.local]
 
-Only GET requests are made: /graph.json (the log), /graph (firmware id in the footer) and /revk-settings (the page
-that lists the firmware's own settings, as the web interface opens it; the heating settings in a fixed list are read
-from it and nothing else on it is kept).
-Writes graph-logs/graph-<local time>.json unchanged from the device, and notes the pull in graph-logs/index.json
-and the heating settings the device is running on in graph-logs/device.json.
+Only GET requests are made: /graph.pb (the log; /graph.json from firmware that does not have it), /graph (firmware
+id in the footer) and /revk-settings (the page that lists the firmware's own settings, as the web interface opens it;
+the heating settings in a fixed list are read from it and nothing else on it is kept).
+Writes graph-logs/graph-<local time>.json, the log as /graph.json gives it, and notes the pull in
+graph-logs/index.json and the heating settings the device is running on in graph-logs/device.json.
 """
 import argparse
 import gzip
@@ -17,6 +21,7 @@ import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -43,6 +48,21 @@ def get(url, timeout):
     with urllib.request.urlopen(req, timeout=timeout) as r:
         body = r.read()
         return gzip.decompress(body) if r.headers.get("Content-Encoding") == "gzip" else body
+
+
+def pull_log(host, fetch=get):
+    """The log as /graph.json gives it, and that as bytes to save: from /graph.pb, which is read in one pass on the
+    device and is much shorter, or from /graph.json if the firmware does not have /graph.pb"""
+    try:
+        body = fetch("http://%s/graph.pb" % host, 90)
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+        body = fetch("http://%s/graph.json" % host, 90)
+        return json.loads(body), body
+    import graphpb  # Needs the protobuf package only here
+    raw = graphpb.decode(body)
+    return raw, json.dumps(raw, separators=(",", ":")).encode()
 
 
 def num(text):
@@ -84,11 +104,10 @@ def main():
     device = heatlog.read_json(device_path, {}) or {}
     host = args.host or device.get("host") or "saadin.local"
     try:
-        body = get("http://%s/graph.json" % host, 90)
+        raw, body = pull_log(host)
         pulled = time.time()
-        raw = json.loads(body)
     except Exception as e:  # Unreachable, or not a log
-        print("PULL FAILED: http://%s/graph.json: %s" % (host, e))
+        print("PULL FAILED: http://%s: %s" % (host, e))
         return 2
     n = len(raw.get("ago") or [])
     if not n or any(isinstance(v, list) and len(v) != n for k, v in raw.items() if k not in ("states", "subs")):

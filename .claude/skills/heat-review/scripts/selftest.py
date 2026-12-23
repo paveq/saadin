@@ -12,15 +12,18 @@ import io
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.dont_write_bytecode = True  # Keep the skill folder to its sources
+import graphpb  # noqa: E402
 import heatlog  # noqa: E402
 import model  # noqa: E402
 import pull  # noqa: E402
@@ -305,6 +308,88 @@ def test_nearest_station(d):
     stations = [{"fmisid": 1, "name": "near", "lat": 60.1, "lon": 25.0}, {"fmisid": 2, "name": "far", "lat": 62.0, "lon": 25.0}]
     s = weather.nearest(stations, 60.0, 25.0)
     assert s["fmisid"] == 1 and 10 < s["km"] < 12, s
+
+
+def test_graph_pb_columns_are_those_of_heatlog_proto(d):
+    """graphpb.py's columns are those of heatlog.proto, as its Block numbers them from field 3 on"""
+    with open(os.path.join(HERE, "..", "..", "..", "..", "ESP", "main", "heatlog.proto")) as f:
+        block = f.read().split("message Block", 1)[1]
+    got = re.findall(r"repeated uint32 (\w+) = (\d+);", block)
+    assert got == [(c, str(3 + j)) for j, c in enumerate(graphpb.COLUMNS)], got
+
+
+def test_graph_pb_columns_are_unpacked(d):
+    """A column of /graph.pb: changes from the value before, zigzag, and a 0 and how many more for a run"""
+    assert graphpb.unrun([2, 0, 238], 240, 15) == [16 + 15 * i for i in range(240)]  # A run longer than 127
+    assert graphpb.unrun([999, 0, 2, 1000], 5) == [0xFFFFFE0C] * 4 + [0]  # -500 four times, then back by 500
+    assert [graphpb.value("room", v) for v in graphpb.unrun([999, 0, 2, 1000], 5)] == [-500] * 4 + [0]
+    assert graphpb.unrun([1], 1) == [0xFFFFFFFF] and graphpb.value("t", 0xFFFFFFFF) == 0xFFFFFFFF  # 32 bits, wrapping
+    assert (graphpb.value("room", 0xFFFF8000), graphpb.value("room", 0x7FFF)) == (None, 32767)
+    assert (graphpb.value("fanset", 255), graphpb.value("quiet", 0x1FF), graphpb.value("state", 255)) == (None, None, 255)
+    for items, n in (([0], 1), ([2], 2), ([2, 0, 5], 3)):
+        try:
+            graphpb.unrun(items, n)
+            raise AssertionError("%s read as %d values" % (items, n))
+        except ValueError:
+            pass
+    rnd = [((i * 7919) % 13 - 6) & 0xFFFFFFFF if i % 40 < 20 else 3 for i in range(300)]
+    assert graphpb.unrun(graphpb.pack(rnd), 300) == rnd
+
+
+def test_graph_pb_blocks_read_as_graph_json(d):
+    """The blocks of /graph.pb in a row, as /graph.json has them: overlaps once, a gap leaves out what is before it"""
+    head = {"interval": 15, "table": "500:1000", "boot": 7, "begin": 8, "now": 10000, "states": ["off"], "subs": [""]}
+
+    def block(seq, n):
+        t = [100 + 15 * (seq + i) for i in range(n)]
+        cols = {c: graphpb.pack([0x8000 if (seq + i) % 3 else seq + i for i in range(n)]) for c in graphpb.COLUMNS}
+        cols.update(t=graphpb.pack(t, 15), fanset=graphpb.pack([255] * n), state=graphpb.pack([3] * n))
+        return seq, n, cols
+
+    got = graphpb.to_json(head, [block(8, 4), block(12, 4), block(14, 2), block(16, 3)])
+    assert got["seq"] == 8 and got["ago"] == [10000 - 100 - 15 * s for s in range(8, 19)], got["ago"]
+    assert got["room"][:4] == [None, 9, None, None] and len(got["room"]) == 11, got["room"]
+    assert got["fanset"] == [None] * 11 and got["state"] == [3] * 11 and got["subs"] == [""]
+    assert list(got)[:6] == ["interval", "table", "boot", "begin", "seq", "ago"] and set(got) == set(
+        list(got)[:6] + list(graphpb.COLUMNS[1:]) + ["states", "subs"])
+    got = graphpb.to_json(head, [block(0, 4), block(8, 4)])  # Block 4 went from the device while it sent
+    assert got["seq"] == 8 and len(got["ago"]) == 4, got
+    got = graphpb.to_json(head, [])
+    assert got["seq"] == 8 and got["ago"] == [] and got["room"] == []
+
+
+def test_graph_pb_sample_later_than_now_is_a_small_negative_age(d):
+    """The device sends no sample later than the reply's now; a reply that did shows it as such, not 136 years ago"""
+    head = {"interval": 15, "table": "", "boot": 7, "begin": 0, "now": 1000, "states": ["off"], "subs": [""]}
+    cols = {c: graphpb.pack([0]) for c in graphpb.COLUMNS}
+    cols["t"] = graphpb.pack([1003], 15)
+    ago = graphpb.to_json(head, [(0, 1, cols)])["ago"]
+    assert ago == [-3], ago
+
+
+def test_pull_takes_graph_json_from_older_firmware(d):
+    """/graph.pb first; only a 404 for it, older firmware, falls back to /graph.json"""
+    raw, asked = make_raw(1), []
+
+    def fetch(url, timeout):
+        asked.append(url)
+        if url.endswith("/graph.pb"):
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+        return json.dumps(raw).encode()
+
+    got, body = pull.pull_log("dev", fetch)
+    assert asked == ["http://dev/graph.pb", "http://dev/graph.json"] and got == raw and json.loads(body) == raw
+
+    def broken(url, timeout):
+        if url.endswith("/graph.pb"):
+            raise urllib.error.HTTPError(url, 500, "Internal Server Error", {}, None)
+        return json.dumps(raw).encode()
+
+    try:
+        pull.pull_log("dev", broken)
+        raise AssertionError("a 500 for /graph.pb was taken for older firmware")
+    except urllib.error.HTTPError as e:
+        assert e.code == 500
 
 
 def main():

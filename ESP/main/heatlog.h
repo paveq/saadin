@@ -69,6 +69,13 @@ typedef struct { // One sample, temperatures in 0.01 °C, HEATLOG_NONE if not kn
 
 #define HEATLOG_FIELDS 25 // t and the 24 values of a sample
 
+// The fields of a sample in the order of the columns of a Block of heatlog.proto, from its field 3 on: X(name) for
+// each, between commas. test/heatlog_test.c checks them against heatlog.proto.
+#define HEATLOG_COLUMNS(X)                                                                                         \
+    X(t), X(room), X(outdoor), X(heatw), X(power), X(smoothed), X(liquid), X(comp), X(fan), X(intake), X(heatout), \
+        X(target), X(effective), X(setpoint), X(demand), X(integral), X(deficit), X(heattarget), X(scale), X(kp),  \
+        X(ti), X(state), X(sub), X(fanset), X(quiet)
+
 typedef struct {  // A block of samples, packed
     uint32_t off; // Where it is in the packed bytes
     uint32_t len;
@@ -76,7 +83,8 @@ typedef struct {  // A block of samples, packed
 
 // The newest samples are held as they are, up to a block of them. A full block is packed and kept in a ring of
 // bytes, where the oldest blocks make way for it. Packed, each value is the change from the sample before, and a
-// value that stays as it is takes two bytes however long it stays: about 6 to 9 bytes a sample in place of 48.
+// value that stays as it is takes two bytes, three if it stays for more than 128 samples: about 6 to 9 bytes a sample
+// in place of 48.
 typedef struct {
     heatlog_sample_t *sample; // The newest samples, not packed yet
     uint32_t block;           // Samples in a block, 0 for no log
@@ -105,32 +113,44 @@ void heatlog_init(heatlog_t *l, void *buf, uint32_t size, uint32_t block);
 // HEATLOG_INTERVAL seconds.
 void heatlog_add(heatlog_t *l, const heatlog_in_t *in, uint32_t now);
 
-// Samples are numbered from 0 as they are kept. These read by number, so a reader can take the log a part at a time
-// while samples are still added: begin is the oldest sample still held, end the next to be kept.
+// Samples are numbered from 0 as they are kept, so a reader can ask for those it has not got yet while samples are
+// still added (see heatlog_first): begin is the oldest sample still held, end the next to be kept.
 uint32_t heatlog_begin(const heatlog_t *l);
 uint32_t heatlog_end(const heatlog_t *l);
-
-// The oldest sample that is still held when the next block has been packed, however large that block packs and
-// however many of the oldest blocks make way for it. A reader that takes the log a part at a time over some while
-// starts here. It moves on only when a block is packed, and never back. It hides from such a reader the blocks that a
-// block packed as large as it can be would take the place of.
-uint32_t heatlog_stable(const heatlog_t *l);
-
-// Copy up to max samples from number seq on. Returns the number copied, 0 if seq is no longer held or not yet kept.
-uint32_t heatlog_read(const heatlog_t *l, uint32_t seq, heatlog_sample_t *out, uint32_t max);
-
-// Copy the samples numbered seq to seq + max - 1 that are held, only the fields in the mask: the rest of out is left
-// as it is, so a reader that takes the log a column at a time unpacks only that column. Returns the number copied.
-// Those before begin are no longer held: *gone (if gone is not NULL) is how many of them were asked for, and out[0]
-// is sample seq + *gone. heatlog_field gives the mask of the field at an offset in heatlog_sample_t, 0 if there is
-// none there.
-uint32_t heatlog_read_fields(const heatlog_t *l, uint32_t seq, heatlog_sample_t *out, uint32_t max, uint32_t fields,
-                             uint32_t *gone);
-uint32_t heatlog_field(size_t offset);
 
 // Estimated heat output (W): the air flow (m3/h) times the temperature rise from intake to out (°C) times the heat
 // capacity of air. NAN if any is not known.
 float heatlog_heatout(float flow, float out, float intake);
 
-// Copy up to max samples, oldest first, the newest if there are more. Returns the number copied.
-uint32_t heatlog_get(const heatlog_t *l, heatlog_sample_t *out, uint32_t max);
+// The log as protobuf, the HeatLog message of heatlog.proto, as it was at one moment however long it takes to send:
+// heatlog_reply_start, then heatlog_reply_next while seq is before end, each with the log held, then
+// heatlog_reply_last, which needs the log no more. The log may be let go, and samples kept, between them: none kept
+// after the start is in the reply, so none is later than its now. Each writes at o and returns how many bytes that
+// takes, and if that is more than max writes nothing, and what it would have written is still to send.
+typedef struct {              // A reply of the log as it was at heatlog_reply_start
+    heatlog_sample_t *sample; // Set by the caller: room for a block of samples (block of heatlog_t), the newest then
+    uint32_t count;           // How many of those are still to send
+    uint32_t seq;             // The next packed sample to send
+    uint32_t end;             // Where the packed samples ended at the start: the number of the first of sample
+} heatlog_reply_t;
+
+// The fields of HeatLog before its blocks, and the start of a reply from the block that holds sample first (see
+// heatlog_first) to the end. The samples not packed yet are copied to sample as they are now. A packed block changes no
+// more, so those are sent from the log. table is the demand table in use, boot tells this run of the device from the
+// one before a restart, now is the time (s, as given to heatlog_add) the reply is made, no earlier than the last
+// heatlog_add. The reply has nothing to send if this does not fit.
+uint32_t heatlog_reply_start(heatlog_reply_t *r, const heatlog_t *l, uint32_t first, uint8_t *o, uint32_t max,
+                             const char *table, uint32_t boot, uint32_t now);
+
+// The next packed block of the reply as a block field of HeatLog, or the oldest held if that has gone meanwhile.
+// 0 when there is none: a block packed after the start is not in the reply.
+uint32_t heatlog_reply_next(heatlog_reply_t *r, const heatlog_t *l, uint8_t *o, uint32_t max);
+
+// The samples not packed at the start, as a block field of their own, last. 0 if there are none.
+uint32_t heatlog_reply_last(heatlog_reply_t *r, uint8_t *o, uint32_t max);
+
+// The most bytes heatlog_reply_next or heatlog_reply_last takes for a block of this log
+uint32_t heatlog_pb_most(const heatlog_t *l);
+
+// The first sample of a reply that asks for the last span seconds (~0 for all) and the samples from number since on
+uint32_t heatlog_first(const heatlog_t *l, uint32_t span, uint32_t since);

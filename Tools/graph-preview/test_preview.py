@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = ["protobuf>=7.35.1,<8"]  # As preview.py, for --pull
+# ///
 """Test of preview.py: serves a log made up here, touches neither graph-logs/ nor the network beyond localhost.
 
-Run with: python3 -I Tools/graph-preview/test_preview.py
+Run with: uv run --script Tools/graph-preview/test_preview.py
+Under python3 -I, without the protobuf package, the checks of --pull reading /graph.pb are skipped.
 """
 import gzip
+import http.server
 import json
 import os
 import sys
@@ -15,6 +21,9 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.dont_write_bytecode = True
 import preview  # noqa: E402
+
+sys.path.insert(0, os.path.join(preview.ROOT, ".claude", "skills", "heat-review", "scripts"))  # The skill's graphpb.py
+import graphpb  # noqa: E402
 
 failed = passed = 0
 
@@ -65,7 +74,8 @@ check("a log without seq is sent whole", preview.part(old, {"since": "5"}, 0)["r
 
 # ---- the server ----
 src = tempfile.mkdtemp()
-for name, text in (("d3.min.js", "var d3={};// no newline at the end"), ("graph.js", "var Graph=1;")):
+for name, text in (("d3.min.js", "var d3={};// no newline at the end"), ("protobuf.min.js", "var protobuf={};"),
+                   ("graph.js", "var Graph=1;")):
     with open(os.path.join(src, name), "w") as f:
         f.write(text)
 logfile = os.path.join(tempfile.mkdtemp(), "graph.json")
@@ -78,34 +88,138 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 base = "http://127.0.0.1:%d" % srv.server_address[1]
 
 
-def get(path, gz=False):
-    req = urllib.request.Request(base + path, headers={"Accept-Encoding": "gzip"} if gz else {})
+def get(path, gz=False, at=None, raw=False):
+    req = urllib.request.Request((at or base) + path, headers={"Accept-Encoding": "gzip"} if gz else {})
     with urllib.request.urlopen(req, timeout=5) as r:
         body = r.read()
         if r.headers.get("Content-Encoding") == "gzip":
             body = gzip.decompress(body)
-        return r.headers.get("Content-Type"), r.headers.get("Cache-Control"), body.decode()
+        return r.headers.get("Content-Type"), r.headers.get("Cache-Control"), body if raw else body.decode()
 
 
 t, cc, body = get("/graph")
 check("page is html", t.startswith("text/html") and "<div id=graph></div>" in body and "/graph.js" in body)
 check("page at / too", "<div id=graph></div>" in get("/")[2])
 t, cc, body = get("/graph.js")
-check("script is d3 then graph.js, a newline after each", body == "var d3={};// no newline at the end\nvar Graph=1;\n")
+check("script is d3, protobuf.js then graph.js, a newline after each",
+      body == "var d3={};// no newline at the end\nvar protobuf={};\nvar Graph=1;\n")
 check("script is read again each time", cc == "no-store")
 with open(os.path.join(src, "graph.js"), "w") as f:
     f.write("var Graph=2;")
 check("an edit shows on reload", get("/graph.js")[2].endswith("var Graph=2;\n"))
-t, cc, body = get("/graph.json?span=30")
+t, cc, body = get("/graph.pb?span=30")
 d = json.loads(body)
-check("log honours span", t == "application/json" and len(d["room"]) == 2 and d["seq"] == 108)
-check("log gzipped when asked", json.loads(get("/graph.json", gz=True)[2])["seq"] == 100)
+check("a saved log is sent as JSON where the page asks for /graph.pb", t == "application/json" and d["seq"] == 108)
+check("log honours span", len(d["room"]) == 2)
+check("log gzipped when asked", json.loads(get("/graph.pb", gz=True)[2])["seq"] == 100)
 try:
     get("/settings")
     check("other paths are not found", False)
 except urllib.error.HTTPError as e:
     check("other paths are not found", e.code == 404)
 srv.shutdown()
+
+# ---- --live: the device's log as it sends it ----
+asked = []
+
+
+class Device(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        asked.append(self.path)
+        if self.path.startswith("/graph.pb") and not old_firmware:
+            body, kind = b"\x08\x01\x10\x0f", "application/x-protobuf"
+        elif self.path.startswith("/graph.json"):
+            body, kind = b'{"ago":[]}', "application/json"
+        else:
+            self.send_error(404)
+            return
+        z = gzip.compress(body)
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Encoding", "gzip")
+        self.send_header("Content-Length", str(len(z)))
+        self.end_headers()
+        self.wfile.write(z)
+
+    def log_message(self, *a):
+        pass
+
+
+old_firmware = False
+dev = http.server.HTTPServer(("127.0.0.1", 0), Device)
+threading.Thread(target=dev.serve_forever, daemon=True).start()
+srv = preview.server(("127.0.0.1", 0), src, preview.live("127.0.0.1:%d" % dev.server_address[1]))
+srv.RequestHandlerClass.log_message = lambda *a: None
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+at = "http://127.0.0.1:%d" % srv.server_address[1]
+t, cc, body = get("/graph.pb?since=5", at=at, raw=True)
+check("live: the device's /graph.pb as it is", body == b"\x08\x01\x10\x0f" and t == "application/x-protobuf")
+check("live: asked with the same query", asked == ["/graph.pb?since=5"])
+old_firmware = True
+del asked[:]
+t, cc, body = get("/graph.pb?span=60", at=at)
+check("live: /graph.json from firmware without /graph.pb", body == '{"ago":[]}' and t == "application/json")
+check("live: asked for that with the same query", asked == ["/graph.pb?span=60", "/graph.json?span=60"])
+srv.shutdown()
+dev.shutdown()
+
+
+# ---- --pull: the device's log saved in graph-logs/ as the heat-review skill's pull.py saves it ----
+def pb(log, now=5000):
+    """A reply of /graph.pb as heatlog.c writes it, for a log as /graph.json gives it: one block"""
+    n = len(log["ago"])
+    cols = {c: log.get(c) or [None] * n for c in graphpb.COLUMNS[1:]}
+    cols["t"] = [now - a for a in log["ago"]]
+    return graphpb.encode(dict(log, now=now), [(log["seq"], n, cols)])
+
+
+log = made_up()
+log["subs"] = log["subs"][:4]
+old_firmware = False
+body_pb = pb(log)
+
+
+class Pulled(Device):
+    def do_GET(self):
+        asked.append(self.path)
+        if self.path == "/graph.pb" and not old_firmware:
+            body, kind = body_pb, "application/x-protobuf"
+        elif self.path == "/graph.json":
+            body, kind = json.dumps(log).encode(), "application/json"
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+dev = http.server.HTTPServer(("127.0.0.1", 0), Pulled)
+threading.Thread(target=dev.serve_forever, daemon=True).start()
+host = "127.0.0.1:%d" % dev.server_address[1]
+os.environ["HEATLOG_DIR"] = tempfile.mkdtemp()
+del asked[:]
+try:
+    import google.protobuf  # noqa: F401
+except ImportError:
+    print("Skipped the checks of --pull reading /graph.pb: they need the protobuf package, run with uv run --script")
+else:
+    path, n = preview.pull(host)
+    with open(path) as f:
+        saved = json.load(f)
+    check("pull: /graph.pb, saved in graph-logs/", asked == ["/graph.pb"] and n == 10 and
+          os.path.dirname(path) == os.environ["HEATLOG_DIR"] and os.path.basename(path).startswith("graph-"))
+    check("pull: saved as /graph.json gave it", all(saved[k] == log[k] for k in log) and saved["ago"] == log["ago"])
+    check("pull: every column, not known as null", saved["outdoor"] == [None] * 10 and saved["fanset"] == [None] * 10)
+old_firmware = True
+del asked[:]
+path, n = preview.pull(host)
+with open(path) as f:
+    check("pull: /graph.json from firmware that does not have /graph.pb",
+          asked == ["/graph.pb", "/graph.json"] and json.load(f) == log)
+dev.shutdown()
 
 print("%d passed, %d failed" % (passed, failed))
 sys.exit(1 if failed else 0)

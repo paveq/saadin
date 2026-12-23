@@ -1,6 +1,6 @@
 ---
 name: heat-review
-description: Pull the heat log from the Säädin device (saadin.local /graph.json), save it under graph-logs/, check it, test and refit the local house-and-unit model against it, then look for inconsistencies and for settings or firmware changes that would improve the heating control, trying each idea in simulation first. Use this whenever the user asks to pull or fetch the latest metrics, graph or log from the device, asks how the heating did (last night, this morning, since a change), asks whether to tune pid.kp, pid.ti, demand.*, defrost.* or the demand table, asks about flapping, overshoot, defrosts, defrost loops, COP or the heat deficit, wants the model updated or validated, or wants a control idea tried before it goes on the device. Use it even when they only say "check the graph" or "any new data?".
+description: Pull the heat log from the Säädin device (saadin.local /graph.pb), save it under graph-logs/, check it, test and refit the local house-and-unit model against it, then look for inconsistencies and for settings or firmware changes that would improve the heating control, trying each idea in simulation first. Use this whenever the user asks to pull or fetch the latest metrics, graph or log from the device, asks how the heating did (last night, this morning, since a change), asks whether to tune pid.kp, pid.ti, demand.*, defrost.* or the demand table, asks about flapping, overshoot, defrosts, defrost loops, COP or the heat deficit, wants the model updated or validated, or wants a control idea tried before it goes on the device. Use it even when they only say "check the graph" or "any new data?".
 ---
 
 # Heat review
@@ -11,7 +11,9 @@ matches the house gives confident wrong answers, and an analysis of a log with a
 that are not there.
 
 Everything runs from the repo root. Run the Python with `-I`: the logs are data from a device, and the scripts are
-kept apart from them.
+kept apart from them. `pull.py` is the one exception: it reads the device's protobuf reply with the `protobuf`
+package, so it runs with `uv run --script`, which takes the package as the script asks for it and, like `-I`, does not
+look for modules in the current directory.
 
 State lives in `graph-logs/`. It is git-ignored and stays that way: it is data from the user's own device and
 home, and what was fitted from it. Never commit it, and keep figures from it out of anything that is committed
@@ -19,7 +21,7 @@ home, and what was fitted from it. Never commit it, and keep figures from it out
 
 | File | What |
 |---|---|
-| `graph-<date>T<time>.json` | Logs exactly as the device sent them. Never edit or delete; the device forgets after some weeks or a restart |
+| `graph-<date>T<time>.json` | Logs as the device sent them, in the form of the `/graph.json` of older firmware. Never edit or delete; the device forgets after some weeks or a restart |
 | `index.json` | When each log was pulled, and the firmware it came from |
 | `device.json` | The heating settings the device is running on, read from it at every pull, and where each value came from |
 | `location.json` | Roughly where the house is, and the weather stations nearest to it |
@@ -46,11 +48,14 @@ recommending.
 ## 2. Pull
 
 ```
-python3 -I .claude/skills/heat-review/scripts/pull.py       # --host other.local if the device is elsewhere
+uv run --script .claude/skills/heat-review/scripts/pull.py  # --host other.local if the device is elsewhere
 python3 -I .claude/skills/heat-review/scripts/weather.py    # sun, wind and humidity for the hours of the logs
 ```
 
-`pull.py` only makes GET requests to the device. It prints whether the log continues the previous one or not, and
+`pull.py` only makes GET requests to the device. It takes the log from `/graph.pb`, gzipped protobuf
+(`ESP/main/heatlog.proto`), which is much quicker for the device than the `/graph.json` of older firmware, and saves it
+as the JSON that `/graph.json` gave, so every log in `graph-logs/` reads the same. Firmware without `/graph.pb` answers
+404, and then it takes `/graph.json`. Each pull takes the whole log. It prints whether the log continues the previous one or not, and
 flags a firmware or settings change since the last pull. Act on those flags: data before and after a firmware change
 or a settings change are two different experiments, so analyse them apart and say so.
 
@@ -241,8 +246,10 @@ follows the repo's rules (worktree, failing test first, PR, no merge without app
   their sizes, and `make -C ESP test` builds it, so this should show when the firmware changes and not here). Fix
   `scripts/plant.c` to follow (it is a harness): give each new field its value, pass a new setting through
   `SETTING_ENV` in `sim.py`, update the sizes, then rerun `compare` to see that nothing else moved.
-- **New columns in `/graph.json`, or renamed ones:** `scripts/heatlog.py` loads whatever columns exist; add the
-  scaling or an alias there, and use the column in `report.py` where it helps.
+- **New columns in the log, or renamed ones:** `scripts/heatlog.py` loads whatever columns exist; add the
+  scaling or an alias there, and use the column in `report.py` where it helps. A new column of the log is also a new
+  field of `Block` in `ESP/main/heatlog.proto`: add it to `COLUMNS` in `scripts/graphpb.py` (the selftest checks it
+  against `heatlog.proto`), and make `scripts/heatlog_pb2.py` again with the command at the top of `graphpb.py`.
 - **The books check fails after a firmware change:** the deficit rule changed; update `books()` and `step_rows()`
   in `report.py` from `heatctl.c`, and note it in `references/method.md`.
 - **FMI's replies change, or a station closes:** `weather.py locate` again picks the nearest stations still in
@@ -254,4 +261,8 @@ nor the network, and add one for what you changed:
 
 ```
 python3 -I .claude/skills/heat-review/scripts/selftest.py
+uv run --script .claude/skills/heat-review/scripts/pbtest.py  # After changing graphpb.py, pull.py or heatlog.proto
 ```
+
+`pbtest.py` reads a reply made by the firmware's own encoder (it builds `ESP/main/test/heatlog_test.c` with gcc) with
+the `protobuf` package, and `make -C ESP test` runs it too when `uv` is there.

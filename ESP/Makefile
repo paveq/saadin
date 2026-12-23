@@ -91,8 +91,11 @@ menuconfig:
 .PHONY: test
 test:	main/test/heatctl_test main/test/heatlog_test main/test/plant_check
 	./main/test/heatctl_test
-	./main/test/heatlog_test
-	node main/test/graph_test.js
+	@# heatlog_test writes a reply of heatlog.c's encoder there, which graph_test.js reads as the page does
+	d=$$(mktemp -d) && trap 'rm -rf "$$d"' EXIT && HEATLOG_PB_OUT=$$d ./main/test/heatlog_test && \
+	HEATLOG_PB_OUT=$$d node main/test/graph_test.js
+	@if command -v uv >/dev/null; then uv run --script ../.claude/skills/heat-review/scripts/pbtest.py; \
+	else echo "Skipped pbtest.py, the Python decoder of /graph.pb: it needs uv"; fi
 
 # The demand.table default from settings.def, so the test runs on the real default
 DEMAND_TABLE := $(shell sed -n 's/^s[[:space:]]*demand\.table[[:space:]]*\("[^"]*"\).*/\1/p' main/settings.def)
@@ -102,8 +105,8 @@ DEMAND_FANMAP := $(shell sed -n 's/^s[[:space:]]*demand\.fanmap[[:space:]]*\("[^
 main/test/heatctl_test: main/test/heatctl_test.c main/heatctl.c main/heatctl.h main/settings.def
 	gcc -O -o $@ main/test/heatctl_test.c main/heatctl.c -g -Wall -Wextra --std=gnu99 -lm -DDEMAND_TABLE='$(DEMAND_TABLE)' -DFAN_FLOW='$(FAN_FLOW)' -DDEMAND_FANMAP='$(DEMAND_FANMAP)'
 
-main/test/heatlog_test: main/test/heatlog_test.c main/heatlog.c main/heatlog.h main/heatctl.h
-	gcc -O -o $@ main/test/heatlog_test.c main/heatlog.c -g -Wall -Wextra --std=gnu99 -lm
+main/test/heatlog_test: main/test/heatlog_test.c main/heatlog.c main/heatlog.h main/heatctl.c main/heatctl.h
+	gcc -O -o $@ main/test/heatlog_test.c main/heatlog.c main/heatctl.c -g -Wall -Wextra --std=gnu99 -lm
 
 # The heat-review skill's plant runs heatctl.c against a model of the house. It is only built here, not run: it
 # checks the sizes of heatctl_params_t and heatctl_in_t, so a change it has to follow shows with the change

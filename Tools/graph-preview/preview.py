@@ -1,21 +1,30 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = ["protobuf>=7.35.1,<8"]  # For --pull only, as the heat-review skill's pull.py
+# ///
 """Preview the heating graph page (/graph) on this computer, with graph.js from the source tree, no flashing.
 
-Usage: python3 -I Tools/graph-preview/preview.py [--log FILE | --pull | --live] [--host saadin.local] [--port 8421]
+Usage: python3 -I Tools/graph-preview/preview.py [--log FILE | --live] [--host saadin.local] [--port 8421]
                                                   [--src DIR] [--fahrenheit]
+       uv run --script Tools/graph-preview/preview.py --pull [...]
 
-Then open http://localhost:8421/graph. The page is the device's, with d3.min.js and graph.js read from --src
-(ESP/main of this tree by default) on every load, so an edit to graph.js shows on a reload of the page.
+Then open http://localhost:8421/graph. The page is the device's, with d3.min.js, protobuf.min.js and graph.js read from
+--src (ESP/main of this tree by default) on every load, so an edit to graph.js shows on a reload of the page.
 The log it draws is one of:
   --log FILE  a /graph.json saved earlier
   (none)      the newest graph-YYYY-MM-DDTHHMM.json in graph-logs/
-  --pull      the device's log, pulled once and saved in graph-logs/ as graph-<local time>.json, as the heat-review
-              skill's pull.py names it
-  --live      the device's log, asked for on each load as the page asks for it, so refresh works as on the device
-A saved log is served as the device would have served it: span= and since= are honoured, and its times count on from
-when it was saved (the file's time), so it shows at the hours it was pulled.
-graph-logs/ is the main checkout's, also from a git worktree, or $HEATLOG_DIR. Only GET /graph.json is asked of the
-device. The server listens on localhost only.
+  --pull      the device's log, pulled once from /graph.pb (or /graph.json from firmware that does not have it) and
+              saved in graph-logs/ as graph-<local time>.json, the JSON that the heat-review skill's pull.py saves and
+              names so. It is read with the skill's graphpb.py, which needs the protobuf package: run with
+              uv run --script, which gets it
+  --live      the device's log, asked for on each load as the page asks for it, so refresh works as on the device:
+              /graph.pb as the device sends it, or /graph.json from firmware that does not have /graph.pb
+The page asks for /graph.pb and reads JSON there as well as protobuf. A saved log is sent as JSON, as /graph.json would
+have sent it: span= and since= are honoured, and its times count on from when it was saved (the file's time), so it
+shows at the hours it was pulled.
+graph-logs/ is the main checkout's, also from a git worktree, or $HEATLOG_DIR. Only GET /graph.pb and /graph.json are
+asked of the device. The server listens on localhost only.
 """
 import argparse
 import glob
@@ -26,6 +35,7 @@ import os
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -69,27 +79,45 @@ def saved(path):
     at = os.path.getmtime(path)
 
     def get(query):
-        return json.dumps(part(log, query, time.time() - at), separators=(",", ":")).encode()
+        return json.dumps(part(log, query, time.time() - at), separators=(",", ":")).encode(), "application/json"
     return get
 
 
 def fetch(url, timeout=90):
+    """The body of url, and its content type"""
     req = urllib.request.Request(url, headers={"Accept-Encoding": "gzip"})  # The device gzips the log when asked
     with urllib.request.urlopen(req, timeout=timeout) as r:
         body = r.read()
-        return gzip.decompress(body) if r.headers.get("Content-Encoding") == "gzip" else body
+        body = gzip.decompress(body) if r.headers.get("Content-Encoding") == "gzip" else body
+        return body, r.headers.get("Content-Type")
 
 
 def live(host):
-    """A source of the log for server(): the device's own, asked for with the same query"""
+    """A source of the log for server(): the device's own as it sends it, asked for with the same query. /graph.pb, or
+    /graph.json from firmware that does not have it"""
     def get(query):
         q = urllib.parse.urlencode(query)
-        return fetch("http://%s/graph.json%s" % (host, "?" + q if q else ""))
+        q = "?" + q if q else ""
+        try:
+            return fetch("http://%s/graph.pb%s" % (host, q))
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                raise
+            return fetch("http://%s/graph.json%s" % (host, q))
     return get
 
 
 def pull(host):
-    body = fetch("http://%s/graph.json" % host)
+    try:
+        body, _ = fetch("http://%s/graph.pb" % host)
+        sys.path.insert(0, os.path.join(ROOT, ".claude", "skills", "heat-review", "scripts"))
+        sys.dont_write_bytecode = True  # Keep the skill folder to its sources
+        import graphpb
+        body = json.dumps(graphpb.decode(body), separators=(",", ":")).encode()  # As pull.py saves it
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+        body, _ = fetch("http://%s/graph.json" % host)
     n = len(json.loads(body).get("ago") or [])
     if not n:
         raise ValueError("the reply is not a heat log")
@@ -116,7 +144,8 @@ def page(fahrenheit):
 
 
 def server(address, src, log, fahrenheit=False):
-    """An HTTP server of the graph page at address, with the script from src and the log from log(query)"""
+    """An HTTP server of the graph page at address, with the script from src and the log from log(query), which gives
+    the body and its content type"""
     class Handler(http.server.BaseHTTPRequestHandler):
         def send(self, kind, body, cache="no-store"):
             if "gzip" in (self.headers.get("Accept-Encoding") or ""):
@@ -138,19 +167,20 @@ def server(address, src, log, fahrenheit=False):
                     return self.send("text/html; charset=utf-8", page(fahrenheit))
                 if url.path == "/graph.js":  # Joined as joinjs.cmake joins them, a newline after each
                     body = b""
-                    for name in ("d3.min.js", "graph.js"):
+                    for name in ("d3.min.js", "protobuf.min.js", "graph.js"):
                         with open(os.path.join(src, name), "rb") as f:
                             body += f.read() + b"\n"
                     return self.send("text/javascript", body)
-                if url.path == "/graph.json":
-                    return self.send("application/json", log(dict(urllib.parse.parse_qsl(url.query))))
+                if url.path == "/graph.pb":
+                    body, kind = log(dict(urllib.parse.parse_qsl(url.query)))
+                    return self.send(kind or "application/octet-stream", body)
             except Exception as e:  # The device unreachable, a file gone: say so on the page's own error line
                 self.send_error(502, str(e))
                 return
             self.send_error(404)
 
         def log_message(self, f, *a):
-            if not self.path.startswith("/graph.json?since="):  # Keep refresh quiet
+            if not self.path.startswith("/graph.pb?since="):  # Keep refresh quiet
                 sys.stderr.write("%s\n" % (f % a))
 
     return http.server.ThreadingHTTPServer(address, Handler)
@@ -164,7 +194,7 @@ def main():
     how.add_argument("--live", action="store_true", help="ask the device for its log on each load")
     ap.add_argument("--host", default="saadin.local", help="the device, for --pull and --live")
     ap.add_argument("--src", default=os.path.join(ROOT, "ESP", "main"),
-                    help="where d3.min.js and graph.js are, for a graph.js in another worktree")
+                    help="where d3.min.js, protobuf.min.js and graph.js are, for a graph.js in another worktree")
     ap.add_argument("--port", type=int, default=8421)
     ap.add_argument("--fahrenheit", action="store_true")
     args = ap.parse_args()
@@ -179,7 +209,7 @@ def main():
             try:
                 path, n = pull(args.host)
             except Exception as e:
-                sys.exit("Could not pull http://%s/graph.json: %s" % (args.host, e))
+                sys.exit("Could not pull the log of http://%s: %s" % (args.host, e))
             print("Pulled %d samples to %s" % (n, path))
         elif not path:
             logs = sorted(glob.glob(os.path.join(logdir(), "graph-[0-9]*.json")))

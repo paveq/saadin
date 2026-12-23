@@ -2,6 +2,20 @@
 
 Every user-visible change in Säädin since it was forked from upstream Faikout, newest first. As required by GPL-3.0 §5(a), this is the dated record of how Säädin differs from Faikout. [README.md](README.md#changes-from-faikout) has a summary.
 
+## 2026-12-23
+
+- The heating log is at `/graph.pb`, as protobuf (`ESP/main/heatlog.proto`), in place of `/graph.json`. The device sends its packed hours as they are, in one pass over the log, where `/graph.json` went over it once for each of its 25 columns and wrote out every value: far less work for the web server, which answers one request at a time. It is gzipped as `/graph.json` was, takes `span` and `since` as it did, and may start a little before the first sample asked for, at the start of the hour that holds it. It stops when the client goes away, where `/graph.json` went on through the whole log, each part of the reply waiting up to 5 s to be sent, while other pages of the device waited for it.
+  - The graph page reads `/graph.pb`, with protobuf.js (its minimal build, 8.8.1, BSD-3-Clause) served after d3 in `/graph.js`, which is some 11 kB more gzipped, 8.5 kB of it protobuf.js. It draws exactly what it drew from `/graph.json`, and holds the log in typed arrays, much less memory for a log of weeks.
+  - The page has all of the log, its oldest part too, which `/graph.json` left out. Should the oldest hours make way while the page is being sent the log, it starts after them.
+  - A reply is the log as it was when the device began it, however long it takes to send: a sample kept meanwhile is in the next reply, and no sample is later than the reply's time. When it begins a reply the device copies the samples not packed yet, for which the reply takes 11.5 kB more while it is sent (2.9 kB on a board without PSRAM), and it sends the packed hours from the log as they are. A refresh holds the log once.
+  - A reply that starts before the first sample asked for keeps those samples: the 12 hours loaded at first may be up to an hour more, and stay so as a refresh moves them on.
+  - Choosing another range while the page is loading, or a refresh that comes meanwhile, stops that load: the device no longer goes on sending a reply nobody wants.
+  - *Saved log* takes a saved `/graph.pb` too, as well as the JSON of `/graph.json` and of the heat-review skill.
+  - The graph preview tool sends a saved log where the page asks for `/graph.pb`, and with `--live` passes the device's `/graph.pb` through, or its `/graph.json` from firmware without it. `--pull` takes `/graph.pb` too and saves the JSON that the heat-review skill saves; it reads the reply with the `protobuf` package, as `pull.py` does, so it runs with `uv run --script`.
+  - `/graph.json` is gone. A reader of it can read `/graph.pb` with `heatlog.proto`, or with the heat-review skill's `graphpb.py`, which gives the JSON `/graph.json` gave.
+  - The heat-review skill's `pull.py` takes the log from `/graph.pb` and saves it as before, in the form of `/graph.json`; from older firmware it takes `/graph.json`. It runs with `uv run --script` now, which gets it the `protobuf` package.
+- A value that stays as it is in the heating log for more than 128 samples (32 minutes) takes three bytes packed where it took two, so that a packed hour is protobuf as it is. The log holds a few percent less at most.
+
 ## 2026-12-22
 
 - The heating log holds weeks, not 5 days, in the same memory. The newest hour is held as it was, and each hour before it packed: every value as its change from the sample before, and a value that stays as it is in two bytes however long it stays. A sample then takes 6 to 9 bytes in place of 48. Measured on logs of a real device, the 1.4 MB a board with PSRAM gives the log hold about 5 weeks of target control or 3 to 4 weeks of demand control. Nothing is rounded: what the graph page and `/graph.json` get is what was logged.

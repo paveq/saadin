@@ -108,7 +108,7 @@ These manuals come from upstream and still use the Faikout name:
 Säädin is a modified version of Faikout. In short, it differs like this. [CHANGELOG.md](CHANGELOG.md) has every change in detail, with dates, as required by GPL-3.0 §5(a).
 
 - **Heating control.** A new heating controller replaces Faikout auto. It holds the room at a target by limiting demand, keeping the heat the unit gives even with the heat requested, turns heating off when the room is warm, below a set outdoor temperature (+2 °C by default) leaves demand alone and steps the setpoint on the room averaged over hours, holds its outputs through defrosts, and can set the fan by outdoor temperature. See [Manuals/Heating.md](Manuals/Heating.md) and [docs/heat-control.md](docs/heat-control.md).
-- **Heating graph.** A new `/graph` page charts some weeks of temperatures, demand, power, estimated heat output and COP, to help tune the controller. The samples are also at `/graph.json`.
+- **Heating graph.** A new `/graph` page charts some weeks of temperatures, demand, power, estimated heat output and COP, to help tune the controller. The samples are also at `/graph.pb`, as protobuf.
 - **Removed from Faikout auto.** Timed on/off, auto power on/off by temperature, heat/cool switching, auto fan and their settings are gone.
 - **BLE.** Only room temperature sensors are supported. The Faikout BLE remote is ignored.
 - **Firmware updates.** Firmware is uploaded from the browser and starts on probation: it rolls back to the previous firmware unless it is kept. Upstream Faikout images are accepted too. OTA downloads from a server are removed, and builds are not signed.
