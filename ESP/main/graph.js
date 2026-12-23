@@ -3,30 +3,6 @@
 // page and no d3, so it also runs as a host test under node (see test/graph_test.js).
 var Graph = (function () {
     'use strict';
-    var COLS = [
-        'room',
-        'outdoor',
-        'heatw',
-        'power',
-        'target',
-        'effective',
-        'setpoint',
-        'demand',
-        'smoothed',
-        'integral',
-        'kp',
-        'ti',
-        'liquid',
-        'comp',
-        'fan',
-        'intake',
-        'heatout',
-        'deficit',
-        'heattarget',
-        'scale',
-        'fanset',
-        'quiet'
-    ];
     // The columns of a Block of /graph.pb, by field number from 3 on as heatlog.proto has them: t (uint32), 20 values
     // that are int16 in the log, then 4 that are uint8
     var COLUMNS = [
@@ -68,24 +44,26 @@ var Graph = (function () {
     }
 
     function runmean(num, den, win, min) {
-        // Mean of num over the last win samples, or sum(num)/sum(den). null with fewer than min samples
-        var ps = [0],
-            pd = [0],
-            pn = [0];
-        num.forEach(function (v, i) {
-            var o = v != null && (!den || den[i] != null);
-            ps.push(ps[i] + (o ? v : 0));
-            pd.push(pd[i] + (o && den ? den[i] : 0));
-            pn.push(pn[i] + (o ? 1 : 0));
-        });
-        return num.map(function (_, i) {
+        // Mean of num over the last win samples, or sum(num)/sum(den). NaN with fewer than min samples
+        var k = num.length,
+            ps = new Float64Array(k + 1),
+            pd = new Float64Array(k + 1),
+            pn = new Float64Array(k + 1),
+            out = new Float64Array(k),
+            i;
+        for (i = 0; i < k; i++) {
+            var o = known(num[i]) && (!den || known(den[i]));
+            ps[i + 1] = ps[i] + (o ? num[i] : 0);
+            pd[i + 1] = pd[i] + (o && den ? den[i] : 0);
+            pn[i + 1] = pn[i] + (o ? 1 : 0);
+        }
+        for (i = 0; i < k; i++) {
             var j = Math.max(0, i + 1 - win),
-                c = pn[i + 1] - pn[j];
-            if (c < min) return null;
-            if (!den) return (ps[i + 1] - ps[j]) / c;
-            var e = pd[i + 1] - pd[j];
-            return e > 0 ? (ps[i + 1] - ps[j]) / e : null;
-        });
+                c = pn[i + 1] - pn[j],
+                e = pd[i + 1] - pd[j];
+            out[i] = c < min ? NaN : !den ? (ps[i + 1] - ps[j]) / c : e > 0 ? (ps[i + 1] - ps[j]) / e : NaN;
+        }
+        return out;
     }
 
     function quantile(sorted, p) {
@@ -101,8 +79,8 @@ var Graph = (function () {
 
     function unpack(r, end, out, at, skip, n, step) {
         // The n samples of a column of a block, read from r up to end, to out from at on but for the first skip. Each
-        // item not 0 is a zigzag change from the value before (from 0), plus step; a 0 and k are 1 + k samples that each
-        // go on by step. 32 bits, wrapping, and out takes the low bits.
+        // item not 0 is a zigzag change from the value before (from 0), plus step; a 0 and k are 1 + k samples that
+        // each go on by step. 32 bits, wrapping, and out takes the low bits.
         var prev = 0,
             i = 0,
             z,
@@ -126,8 +104,8 @@ var Graph = (function () {
         // seq (the number of its first sample), n samples, each column a typed array of COLUMNS in the units of the
         // device's log, and epoch, so that sample i ended at epoch + t[i] * 1000 ms. As graphpb.py reads it: a block
         // that starts before the end of the one before gives only its samples after that, and at a gap, where blocks
-        // went from the device while it sent, all before it is left out. A field it does not know is skipped, so a newer
-        // firmware can add one. Anything else not as heatlog.proto has it throws, a reply cut short among them.
+        // went from the device while it sent, all before it is left out. A field it does not know is skipped, so a
+        // newer firmware can add one. Anything else not as heatlog.proto has it throws, a reply cut short among them.
         var r = pb.Reader.create(buf instanceof Uint8Array ? buf : new Uint8Array(buf)),
             d = { version: 0, interval: 0, table: '', boot: 0, begin: 0, now: 0, states: [], subs: [] },
             blocks = [],
@@ -204,59 +182,93 @@ var Graph = (function () {
         return d;
     }
 
-    function legacy(d, from) {
-        // For now, until the page holds the log as decode() gives it: the log as /graph.json gave it, from sample number
-        // from on (from the first held if from is left out)
-        var skip = Math.min(d.n, Math.max(0, (from || 0) - d.seq)),
-            o = { interval: d.interval, table: d.table, boot: d.boot, begin: d.begin, seq: d.seq + skip, ago: [] },
-            i;
-        for (i = skip; i < d.n; i++) o.ago.push((d.now - d.t[i]) >>> 0);
-        COLUMNS.forEach(function (c, j) {
-            if (!j) return;
-            o[c] = [];
-            for (i = skip; i < d.n; i++)
-                o[c].push(d[c][i] == (j < 21 ? NONE : j >= 23 ? NONE8 : null) ? null : d[c][i]);
+    function fromJson(j, at) {
+        // A log as /graph.json gave it (a saved log, or preview.py's), read at time at (ms), as the log held, as
+        // decode() gives it. It has the age of each sample only: its t counts in seconds since 1970, so that the
+        // replies of one saved log line up as the device's do. A column it lacks, as a log of older firmware may, is
+        // not known throughout, and with no sub column there is no sub-state.
+        var ago = j.ago || [],
+            n = ago.length,
+            now = Math.round(at / 1000),
+            d = {
+                interval: j.interval || 15,
+                table: j.table || '',
+                boot: j.boot,
+                begin: j.begin != null ? j.begin : j.seq || 0,
+                now: now,
+                states: j.states || ['off'],
+                subs: (j.sub && j.subs) || [''],
+                seq: j.seq || 0,
+                n: n,
+                epoch: at - now * 1000
+            };
+        COLUMNS.forEach(function (c, k) {
+            var a = (d[c] = column(k, n)),
+                v = j[c] || [],
+                none = k < 21 ? NONE : k >= 23 ? NONE8 : 0;
+            for (var i = 0; i < n; i++) a[i] = k ? (v[i] != null ? v[i] : none) : now - Math.round(ago[i]);
         });
-        o.states = d.states;
-        o.subs = d.subs;
-        return o;
+        return d;
     }
 
-    function merge(d, at, e, at2, span) {
-        // The log d, read at time at (ms), and the samples e kept since, read at at2: one log, as if read at at2.
-        // Samples older than span (s, 0 for any age) and ones the device no longer holds are left out.
-        var add = (at2 - at) / 1000,
-            ago = d.ago.map(function (a) {
-                return a + add;
-            }),
-            drop = Math.min(ago.length, Math.max(0, e.begin - d.seq)),
+    function read(buf, at) {
+        // A reply of /graph.pb, or a log as /graph.json gave it, told by its first byte, read at time at (ms), as the
+        // log held
+        var u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf),
+            i = 0;
+        while (i < u8.length && (u8[i] == 32 || u8[i] == 9 || u8[i] == 10 || u8[i] == 13)) i++; // White space of JSON
+        return u8[i] == 123 ? fromJson(JSON.parse(new TextDecoder().decode(u8)), at) : decode(u8, at);
+    }
+
+    function merge(d, e, span) {
+        // The log held d and the reply e of the samples since: one log, in which a sample held keeps its time. Of e
+        // only the samples after the last one held are taken, as a reply may start at the start of the block that holds
+        // the first sample asked for. Samples the device no longer holds are left out, and samples older than span (s,
+        // 0 for any age), but no more of those than are added, so that a log longer than the span, as a reply to span=
+        // that starts early at its block is, keeps its length as it moves on.
+        var drop = Math.min(d.n, Math.max(0, e.begin - d.seq)),
+            skip = Math.min(e.n, Math.max(0, d.seq + d.n - e.seq)),
+            most = Math.min(d.n, drop + e.n - skip),
             o = {},
             c;
-        while (span && drop < ago.length && ago[drop] > span) drop++;
-        for (c in e)
-            o[c] =
-                Array.isArray(e[c]) && c != 'states' && c != 'subs'
-                    ? (c == 'ago' ? ago : d[c]).slice(drop).concat(e[c])
-                    : e[c];
+        while (span && drop < most && e.now - d.t[drop] > span) drop++;
+        for (c in e) o[c] = e[c];
+        COLUMNS.forEach(function (c) {
+            var a = (o[c] = new e[c].constructor(d.n - drop + e.n - skip));
+            a.set(d[c].subarray(drop, d.n));
+            a.set(e[c].subarray(skip, e.n), d.n - drop);
+        });
         o.seq = d.seq + drop;
+        o.n = d.n - drop + e.n - skip;
+        o.epoch = d.epoch;
         return o;
     }
 
-    function prep(d, at, F) {
-        // The log d, read at time at (ms), as series in the units shown (F for Fahrenheit)
-        var k = d.ago.length,
+    function prep(d, F) {
+        // The log d as series in the units shown (F for Fahrenheit): each a Float64Array, NaN for not known
+        var k = d.n,
             m = { d: d, k: k, iv: d.interval * 1000 },
             per = 3600 / d.interval,
             i;
-        COLS.forEach(function (c) {
-            if (!d[c]) d[c] = new Array(k).fill(null);
-        });
-        if (!d.sub) {
-            d.sub = new Array(k).fill(0);
-            d.subs = [''];
+        function series(f) {
+            // f(i) for each sample
+            var o = new Float64Array(k);
+            for (var i = 0; i < k; i++) o[i] = f(i);
+            return o;
         }
-        m.t = d.ago.map(function (a) {
-            return at - a * 1000;
+        function raw(a, ok) {
+            // A column of the log as it is, where ok(i) if ok is given
+            return function (i) {
+                return a[i] == NONE || (ok && !ok(i)) ? NaN : a[i];
+            };
+        }
+        function held(a) {
+            // Whether column a has a value anywhere
+            for (var i = 0; i < k; i++) if (a[i] != NONE) return true;
+            return false;
+        }
+        m.t = series(function (i) {
+            return d.epoch + d.t[i] * 1000;
         });
         var st = (m.st = function (i) {
             return d.states[d.state[i]];
@@ -267,21 +279,31 @@ var Graph = (function () {
         function cold(i) {
             return st(i) == 'cold';
         }
-        function none(i) {
-            // Nothing of demand control: in target control, and while not running, when a sample still has the mean
-            // of what ran before it
-            return cold(i) || st(i) == 'off';
+        function notCold(i) {
+            return !cold(i);
         }
-        function tc(a) {
-            return a.map(function (v) {
-                return v == null ? null : F ? v * 0.018 + 32 : v / 100;
+        function notNone(i) {
+            // Something of demand control: not in target control, and running, as a sample that ends not running still
+            // has the mean of what ran before it
+            return !cold(i) && st(i) != 'off';
+        }
+        function tc(f) {
+            return series(function (i) {
+                var v = f(i);
+                return F ? v * 0.018 + 32 : v / 100;
             });
         }
-        function td(a) {
+        function td(f) {
             // A difference of temperatures: no offset in Fahrenheit
-            return a.map(function (v) {
-                return v == null ? null : F ? v * 0.018 : v / 100;
+            return series(function (i) {
+                var v = f(i);
+                return F ? v * 0.018 : v / 100;
             });
+        }
+        function at(a) {
+            return function (i) {
+                return a[i];
+            };
         }
         // Demand level: the demand.table entry in use, by its name there ("95", "100q", "100")
         var tab = (m.tab = {});
@@ -292,136 +314,111 @@ var Graph = (function () {
             tab[p[0]] = +p[1];
             m.levels.push(p[0]);
         });
-        m.lev = d.demand.map(function (v, i) {
-            if (v == null || st(i) != 'demand') return null;
-            var key = v == 100 ? (d.quiet[i] == null ? null : d.quiet[i] ? '100q' : '100') : String(v);
-            return key != null && key in tab ? key : null;
+        m.lev = [];
+        for (i = 0; i < k; i++) {
+            var v = d.demand[i],
+                q = d.quiet[i],
+                key = v != 100 ? String(v) : q == NONE8 ? null : q ? '100q' : '100';
+            m.lev.push(v != NONE && st(i) == 'demand' && key != null && key in tab ? key : null);
+        }
+        m.levW = series(function (i) {
+            return m.lev[i] != null ? tab[m.lev[i]] : st(i) == 'idle' ? 0 : NaN;
         });
-        m.levW = m.lev.map(function (key, i) {
-            return key != null ? tab[key] : st(i) == 'idle' ? 0 : null;
+        m.levH = series(function (i) {
+            var w = m.levW[i];
+            return w === 0 ? 0 : !known(w) || d.scale[i] == NONE ? NaN : Math.round((w * d.scale[i]) / 100);
         });
-        m.levH = m.levW.map(function (w, i) {
-            return w === 0 ? 0 : w == null || d.scale[i] == null ? null : Math.round((w * d.scale[i]) / 100);
-        });
-        m.room = tc(
-            d.smoothed.some(function (v) {
-                return v != null;
-            })
-                ? d.smoothed
-                : d.room
-        );
-        m.target = tc(d.target);
-        m.effective = tc(d.effective);
+        m.room = tc(raw(held(d.smoothed) ? d.smoothed : d.room));
+        m.target = tc(raw(d.target));
+        m.effective = tc(raw(d.effective));
         // Drawn only when it is away from the target somewhere, as the curve makes it
-        m.effshow = d.effective.some(function (v, i) {
-            return v != null && d.target[i] != null && v != d.target[i];
-        })
-            ? m.effective
-            : new Array(k).fill(null);
-        m.setpoint = tc(d.setpoint);
-        m.outdoor = tc(d.outdoor);
+        var away = false;
+        for (i = 0; i < k && !away; i++)
+            away = d.effective[i] != NONE && d.target[i] != NONE && d.effective[i] != d.target[i];
+        m.effshow = away ? m.effective : new Float64Array(k).fill(NaN);
+        m.setpoint = tc(raw(d.setpoint));
+        m.outdoor = tc(raw(d.outdoor));
         // The outdoor temperature as the controller has it, which is what its rules act on: averaged over half an hour
         // (HEATCTL_OUTDOOR_SMOOTH) and held through a defrost and the hold after it, when the unit's reading jumps
-        var so = null;
-        m.outs = tc(
-            d.outdoor.map(function (v, i) {
-                if (v != null && sb(i) != 'defrost' && sb(i) != 'hold') {
-                    var dt = i ? d.ago[i - 1] - d.ago[i] : 0;
-                    so = so == null ? v : so + ((v - so) * dt) / (1800 + dt);
-                }
-                return so;
-            })
-        );
-        // Beside the setpoint of target control, which it moves
-        m.couts = m.outs.map(function (v, i) {
-            return cold(i) ? v : null;
+        var so = NaN;
+        m.outs = tc(function (i) {
+            var v = d.outdoor[i];
+            if (v != NONE && sb(i) != 'defrost' && sb(i) != 'hold') {
+                var dt = i ? d.t[i] - d.t[i - 1] : 0;
+                so = known(so) ? so + ((v - so) * dt) / (1800 + dt) : v;
+            }
+            return so;
         });
-        m.liquid = tc(d.liquid);
-        m.intake = tc(d.intake);
+        // Beside the setpoint of target control, which it moves
+        m.couts = series(function (i) {
+            return cold(i) ? m.outs[i] : NaN;
+        });
+        m.liquid = tc(raw(d.liquid));
+        m.intake = tc(raw(d.intake));
         // The integral is watts of heat in demand control, the average room in target control
-        m.avg = tc(
-            d.integral.map(function (v, i) {
-                return cold(i) ? v : null;
-            })
-        );
+        m.avg = tc(raw(d.integral, cold));
         // The heat target is watts in demand control; in target control it is the setpoint the PI loop asks for, which
         // the setpoint follows in steps of 0.5
-        m.heattarget = d.heattarget.map(function (v, i) {
-            return none(i) ? null : v;
-        });
-        m.asked = tc(
-            d.heattarget.map(function (v, i) {
-                return cold(i) ? v : null;
-            })
-        );
-        m.coldset = tc(
-            d.setpoint.map(function (v, i) {
-                return cold(i) ? v : null;
-            })
-        );
-        m.integral = d.integral.map(function (v, i) {
-            return cold(i) ? null : v;
-        });
-        m.heatw = d.heatw.map(function (v, i) {
-            return none(i) ? null : v; // In target control a placeholder, the heat of the top level
-        });
-        m.prop = d.heatw.map(function (v, i) {
-            return v == null || m.integral[i] == null ? null : v - m.integral[i];
+        m.heattarget = series(raw(d.heattarget, notNone));
+        m.asked = tc(raw(d.heattarget, cold));
+        m.coldset = tc(raw(d.setpoint, cold));
+        m.integral = series(raw(d.integral, notCold));
+        m.heatw = series(raw(d.heatw, notNone)); // In target control a placeholder, the heat of the top level
+        var heatw = raw(d.heatw);
+        m.prop = series(function (i) {
+            return heatw(i) - m.integral[i];
         });
         // Target control's PI loop: its integral is in the heat deficit column there, in 0.001, and the proportional
         // is the setpoint asked for less it. A log from before that has none there: then the proportional is kp (in
         // 0.01 there) times the effective target less the average room, and the integral the setpoint asked for less
         // that, to 0.02 or so. None in a log with no kp in target control.
-        var ci = d.deficit.map(function (v, i) {
-            return cold(i) && v != null ? v / 10 : null;
+        var ci = series(function (i) {
+            return cold(i) && d.deficit[i] != NONE ? d.deficit[i] / 10 : NaN;
         });
-        var cp = d.kp.map(function (v, i) {
-            var e = d.effective[i],
-                a = d.integral[i],
-                u = d.heattarget[i];
-            if (ci[i] != null) return u == null ? null : u - ci[i];
-            return !cold(i) || v == null || e == null || a == null ? null : (v / 100) * (e - a);
+        var u = raw(d.heattarget),
+            cp = series(function (i) {
+                var v = d.kp[i],
+                    e = d.effective[i],
+                    a = d.integral[i];
+                if (known(ci[i])) return u(i) - ci[i];
+                return !cold(i) || v == NONE || e == NONE || a == NONE ? NaN : (v / 100) * (e - a);
+            });
+        m.cprop = td(at(cp));
+        m.cint = tc(function (i) {
+            return known(ci[i]) ? ci[i] : u(i) - cp[i];
         });
-        m.cprop = td(cp);
-        m.cint = tc(
-            d.heattarget.map(function (v, i) {
-                return ci[i] != null ? ci[i] : v == null || cp[i] == null ? null : v - cp[i];
-            })
-        );
-        m.deficit = d.deficit.map(function (v, i) {
-            return cold(i) ? null : v;
-        });
+        m.deficit = series(raw(d.deficit, notCold));
         // What cold.ff has moved the integral by is in the scale column in target control, in 0.001. Not drawn while
         // it has moved nothing, as with cold.ff 0.
-        var cf = d.scale.map(function (v, i) {
-            return cold(i) && v != null ? v / 10 : null;
+        var cf = series(function (i) {
+            return cold(i) && d.scale[i] != NONE ? d.scale[i] / 10 : NaN;
         });
-        m.cff = td(
-            cf.some(function (v) {
-                return v;
-            })
-                ? cf
-                : cf.map(function () {
-                      return null;
-                  })
-        );
+        m.cff = cf.some(function (v) {
+            return v;
+        })
+            ? td(at(cf))
+            : cf.fill(NaN);
         // The integral less it is what the room error alone has made of the integral: all of it with cold.ff 0
-        m.croom = m.cint.map(function (v, i) {
-            return v == null ? null : v - (m.cff[i] || 0);
+        m.croom = series(function (i) {
+            return m.cint[i] - (m.cff[i] || 0);
         });
         // The unit's own room less its setpoint, in target control: what the unit's thermostat acts on
-        m.unitgap = td(
-            d.intake.map(function (v, i) {
-                return !cold(i) || v == null || d.setpoint[i] == null ? null : v - d.setpoint[i];
-            })
-        );
-        m.hm = runmean(d.heatout, null, 2 * per, per / 2);
-        m.cop = d.heatout.map(function (v, i) {
-            return v == null || d.power[i] == null || d.power[i] < 100 || sb(i) == 'defrost' ? null : v / d.power[i];
+        m.unitgap = td(function (i) {
+            return !cold(i) || d.intake[i] == NONE || d.setpoint[i] == NONE ? NaN : d.intake[i] - d.setpoint[i];
         });
-        m.cm = runmean(d.heatout, d.power, 6 * per, per / 2);
-        m.scale = d.scale.map(function (v, i) {
-            return v == null || cold(i) ? null : v / 100;
+        // As logged: drawn as they are, and what the heat output and the COP are worked out from
+        m.power = series(raw(d.power));
+        m.heatout = series(raw(d.heatout));
+        m.comp = series(raw(d.comp));
+        m.fan = series(raw(d.fan));
+        m.hm = runmean(m.heatout, null, 2 * per, per / 2);
+        m.cop = series(function (i) {
+            var p = m.power[i];
+            return !known(p) || p < 100 || sb(i) == 'defrost' ? NaN : m.heatout[i] / p;
+        });
+        m.cm = runmean(m.heatout, m.power, 6 * per, per / 2);
+        m.scale = series(function (i) {
+            return d.scale[i] == NONE || cold(i) ? NaN : d.scale[i] / 100;
         });
         function runs(f) {
             // Runs of samples with the same f(i), from the start of the first sample to the end of the last
@@ -449,18 +446,19 @@ var Graph = (function () {
         });
         // Quiet outdoor in target control (in demand control it is in the name of the level), and the fan setting
         m.quietRuns = runs(function (i) {
-            return !cold(i) || d.quiet[i] == null ? null : d.quiet[i] ? 'on' : 'off';
+            return !cold(i) || d.quiet[i] == NONE8 ? null : d.quiet[i] ? 'on' : 'off';
         });
         m.fanRuns = runs(function (i) {
-            return d.fanset[i] == null ? null : FAN[d.fanset[i]];
+            return d.fanset[i] == NONE8 ? null : FAN[d.fanset[i]];
         });
         m.tune = function (i) {
-            var v = d.kp[i];
-            if (v == null) return '';
+            var v = d.kp[i],
+                ti = d.ti[i];
+            if (v == NONE) return '';
             return (
                 'kp ' +
                 (cold(i) ? v / 100 + ' ℃/℃' : v + ' W/℃') + // In target control ℃ of setpoint per ℃, in 0.01
-                (d.ti[i] ? ', ti ' + d.ti[i] + ' min' : ', no integral')
+                (ti && ti != NONE ? ', ti ' + ti + ' min' : ', no integral')
             );
         };
         m.marks = []; // Changes of kp or ti, in demand control and in target control, each against its own
@@ -484,9 +482,9 @@ var Graph = (function () {
             j;
         for (i = i0; i <= i1; i++) {
             var lv = m.lev[i],
-                ok = lv != null && known(d.power[i]);
+                ok = lv != null && known(m.power[i]);
             for (j = 0; ok && j <= settle; j++) ok = i - j >= 0 && m.lev[i - j] === lv && m.sb(i - j) == '';
-            if (ok) (by[lv] = by[lv] || []).push(d.power[i]);
+            if (ok) (by[lv] = by[lv] || []).push(m.power[i]);
         }
         return m.levels
             .filter(function (key) {
@@ -622,8 +620,8 @@ var Graph = (function () {
             out = stat(),
             room = stat();
         for (var i = i0; i <= i1; i++) {
-            var p = d.power[i],
-                q = d.heatout[i];
+            var p = m.power[i],
+                q = m.heatout[i];
             if (known(p)) add(power, p);
             if (known(q)) add(heat, q);
             if (known(p) && known(q)) {
@@ -658,9 +656,9 @@ var Graph = (function () {
                 n = 0,
                 no = 0;
             for (var i = starts[j]; i < starts[j + 1]; i++) {
-                if (known(d.heatout[i]) && known(d.power[i])) {
-                    sh += d.heatout[i];
-                    sp += d.power[i];
+                if (known(m.heatout[i]) && known(m.power[i])) {
+                    sh += m.heatout[i];
+                    sp += m.power[i];
                     n++;
                 }
                 if (known(m.outdoor[i])) {
@@ -772,10 +770,13 @@ var Graph = (function () {
 
     return {
         COLUMNS: COLUMNS,
+        NONE: NONE,
+        NONE8: NONE8,
         FAN: FAN,
         known: known,
         decode: decode,
-        legacy: legacy,
+        fromJson: fromJson,
+        read: read,
         merge: merge,
         prep: prep,
         levelPower: levelPower,
@@ -869,8 +870,7 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
             anT = 0,
             rfT = 0,
             rzT = 0;
-        var D, // The device's log as loaded so far, when it was last read (ms), the span (s) asked for, 0 for all
-            AT,
+        var D, // The device's log as loaded so far, the span (s) asked for, 0 for all
             LS,
             ldN = 0;
         var xFull,
@@ -958,15 +958,16 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
         ctl.append('span').text(' Saved log ');
         ctl.append('input')
             .attr('type', 'file')
-            .attr('accept', '.json,application/json')
+            .attr('accept', '.json,.pb,application/json,application/x-protobuf')
             .on('change', function () {
                 var f = this.files[0];
                 if (!f) return;
-                f.text()
-                    .then(function (s) {
+                f.arrayBuffer()
+                    .then(function (buf) {
+                        var d = Graph.read(buf, f.lastModified);
                         saved = true; // A saved log stays until the page is loaded again
                         clearTimeout(rfT);
-                        show(JSON.parse(s), f.lastModified);
+                        show(d);
                     })
                     .catch(function (e) {
                         msg.text('Could not read the log: ' + e);
@@ -1020,7 +1021,8 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                 'Heat output and COP are estimates from the fan speed, the unit’s own room reading and the liquid',
                 'temperature.',
                 'The 2 h mean heat output and the 6 h mean COP count the defrosts in.',
-                'Saved log shows a /graph.json saved earlier in place of the device’s log.'
+                'Saved log shows a log saved earlier in place of the device’s log: a /graph.pb, or the JSON the',
+                'heat-review skill saves.'
             ].join(' ')
         );
 
@@ -1042,8 +1044,7 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
             });
         }
         function groupsFor(m) {
-            var d = m.d,
-                dem = any({ v: m.heatw }), // Demand control, or heating off, somewhere in the log
+            var dem = any({ v: m.heatw }), // Demand control, or heating off, somewhere in the log
                 ws = m.levels.map(function (k) {
                     return m.tab[k];
                 }),
@@ -1133,7 +1134,7 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                                 S('Heat request', m.heatw, C.orange),
                                 S('Integral', m.integral, C.orange, { dash: '5 4', w: 1.5 }),
                                 S('Demand level', m.levH, C.ink, { step: 1, w: 1.5 }),
-                                S('Heat output', d.heatout, C.aqua, { w: 1, alpha: 0.6 }),
+                                S('Heat output', m.heatout, C.aqua, { w: 1, alpha: 0.6 }),
                                 S('Heat output, 2 h mean', m.hm, C.aqua),
                                 S('Proportional', m.prop, C.muted, { w: 1.5, off: 1 })
                             ]
@@ -1170,7 +1171,7 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                             dp: 0,
                             zero: 1,
                             series: [
-                                S('Power', d.power, C.red),
+                                S('Power', m.power, C.red),
                                 S('demand.table for the level', m.levW, C.ink, { step: 1, w: 1.5 })
                             ]
                         },
@@ -1180,7 +1181,7 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                             dp: 0,
                             one: 1,
                             zero: 1,
-                            series: [S('Compressor', d.comp, C.ink2)]
+                            series: [S('Compressor', m.comp, C.ink2)]
                         }
                     ]
                 },
@@ -1201,7 +1202,7 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                     strips: [
                         { unit: 'Liquid, ' + U, h: 150, dp: 1, one: 1, series: [S('Liquid', m.liquid, C.violet)] },
                         { unit: 'Unit room, ' + U, h: 96, dp: 1, one: 1, series: [S('Unit room', m.intake, C.orange)] },
-                        { unit: 'Fan, rpm', h: 96, dp: 0, one: 1, zero: 1, series: [S('Fan', d.fan, C.green)] }
+                        { unit: 'Fan, rpm', h: 96, dp: 0, one: 1, zero: 1, series: [S('Fan', m.fan, C.green)] }
                     ]
                 },
                 {
@@ -1635,9 +1636,9 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
             var parts = [STATE[M.st(i)] || M.st(i)];
             if (SUB[M.sb(i)]) parts.push(SUB[M.sb(i)]);
             if (M.lev[i] != null) parts.push('demand ' + M.lev[i]);
-            else if (d.demand[i] != null && M.st(i) != 'off')
-                parts.push('demand ' + d.demand[i] + (d.quiet[i] ? ', quiet outdoor' : ''));
-            if (d.fanset[i] != null) parts.push('fan ' + Graph.FAN[d.fanset[i]]);
+            else if (d.demand[i] != Graph.NONE && M.st(i) != 'off')
+                parts.push('demand ' + d.demand[i] + (d.quiet[i] == 1 ? ', quiet outdoor' : ''));
+            if (d.fanset[i] != Graph.NONE8) parts.push('fan ' + Graph.FAN[d.fanset[i]]);
             if (M.tune(i)) parts.push(M.tune(i));
             bar.text('');
             bar.append('b').text((H == null ? 'Latest shown, ' : '') + timeFmt(M.t[i], 1));
@@ -2203,16 +2204,15 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
         }
 
         // ---- the page ----
-        function show(d, at) {
-            // Draw the log d, read at time at (ms). After a refresh the range shown stays, following the latest sample
-            // if it did.
-            if (!d.ago.length) {
+        function show(d) {
+            // Draw the log d. After a refresh the range shown stays, following the latest sample if it did.
+            if (!d.n) {
                 msg.text('No samples yet, the first comes after 15 s.');
                 return;
             }
             var was = M && { dom: dom, all: dom[0] == T0 && dom[1] == T1, latest: dom[1] == T1 },
                 all = saved || whole();
-            M = Graph.prep(d, at, F);
+            M = Graph.prep(d, F);
             T0 = M.t[0] - M.iv;
             T1 = M.t[M.k - 1];
             if (!was || was.all || saved) dom = SP && !was && SP * 1000 < T1 - T0 ? [T1 - SP * 1000, T1] : [T0, T1];
@@ -2223,9 +2223,9 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
             lanes = [];
             msg.text(
                 (saved ? 'Saved log, last ' : 'Last ') +
-                    (d.ago[0] >= 172800
-                        ? Math.round(d.ago[0] / 8640) / 10 + ' days'
-                        : Math.round(d.ago[0] / 360) / 10 + ' hours') +
+                    (d.now - d.t[0] >= 172800 // The age of the oldest sample, when the log was read
+                        ? Math.round((d.now - d.t[0]) / 8640) / 10 + ' days'
+                        : Math.round((d.now - d.t[0]) / 360) / 10 + ' hours') +
                     ', to ' +
                     new Date(T1).toLocaleString()
             );
@@ -2269,7 +2269,7 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
             // that much is loaded already
             var id = ++ldN,
                 want = SP ? Math.max(SP, LOAD) : 0,
-                next = D && (whole() || (want && want <= LS)) ? D.seq + D.ago.length : null;
+                next = D && (whole() || (want && want <= LS)) ? D.seq + D.n : null;
             clearTimeout(rfT);
             fetch('/graph.pb' + (next != null ? '?since=' + next : want ? '?span=' + want : ''))
                 .then(function (r) {
@@ -2277,23 +2277,17 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                     return r.arrayBuffer();
                 })
                 .then(function (buf) {
-                    var at = Date.now(),
-                        u8 = new Uint8Array(buf),
-                        d;
                     if (saved || id != ldN) return;
-                    // JSON from a saved log (preview.py), else protobuf; for now as /graph.json gave it
-                    if (u8[0] == 123) d = JSON.parse(new TextDecoder().decode(u8));
-                    else d = Graph.legacy(Graph.decode(u8, at), next);
+                    var d = Graph.read(buf, Date.now()); // JSON too, as preview.py sends a saved log
                     if (next == null) {
                         LS = want;
                         M = null; // Show the range chosen
-                    } else if (d.boot != D.boot || d.seq != next) {
+                    } else if (d.boot != D.boot || d.seq > next) {
                         D = null; // The device restarted, or no longer holds the next sample: load it all again
                         return load();
-                    } else d = Graph.merge(D, AT, d, at, LS);
+                    } else d = Graph.merge(D, d, LS);
                     D = d;
-                    AT = at;
-                    show(d, at);
+                    show(d);
                 })
                 .catch(function (e) {
                     if (!M) msg.text('Could not load the log: ' + e);
