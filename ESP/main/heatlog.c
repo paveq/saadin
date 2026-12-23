@@ -18,8 +18,9 @@ static int16_t scaled(float v, float scale)
 }
 
 // The fields of a sample, in the order they are packed. Packed, a field is the change of its value from the sample
-// before (from 0 for the first), less step, as a zigzag varint; a change of nothing is a 0 and then one byte, how many
-// more samples have none. A block is the length of each packed field, as varints, and then the fields.
+// before (from 0 for the first), less step, as a zigzag varint; a change of nothing is a 0 and then a varint, how many
+// more samples have none. So a packed field is a protobuf packed repeated uint32 as it is (see heatlog.proto). A block
+// is the length of each packed field, as varints, and then the fields.
 #define F(name, step) {offsetof(heatlog_sample_t, name), sizeof(((heatlog_sample_t *)0)->name), step}
 static const struct {
     uint8_t off, size, step;
@@ -104,16 +105,14 @@ static uint32_t pack_field(const heatlog_sample_t *s, uint32_t n, int f, uint8_t
             continue;
         }
         uint32_t run = 0; // More samples with no change
-        while (i < n && run < 255 && load(&s[i], f) == prev + field[f].step) {
+        while (i < n && load(&s[i], f) == prev + field[f].step) {
             prev += field[f].step;
             run++;
             i++;
         }
-        if (o) {
+        if (o)
             o[len] = 0;
-            o[len + 1] = run;
-        }
-        len += 2;
+        len += 1 + put(o ? o + len + 1 : NULL, run);
     }
     return len;
 }
@@ -126,7 +125,7 @@ static void unpack_field(const uint8_t *p, uint32_t n, int f, uint32_t from, uin
         if (z)
             prev += ((z >> 1) ^ -(z & 1)) + field[f].step;
         else
-            run += *p++;
+            run += get(&p);
         for (; run--; i++) {
             if (!z)
                 prev += field[f].step;
@@ -137,7 +136,8 @@ static void unpack_field(const uint8_t *p, uint32_t n, int f, uint32_t from, uin
 }
 
 static uint32_t worst(uint32_t block)
-{ // The most bytes a block can pack to: each sample a change as large as the field can make, a run never shorter
+{ // The most bytes a block can pack to: each sample a change as large as the field can make (2 bytes or more)
+    // A run takes no more: 1 + r samples are a 0 and r as a varint, 2 bytes for one sample and fewer a sample for more
     uint32_t len = 0;
     for (int f = 0; f < HEATLOG_FIELDS; f++) {
         uint32_t flen = block * put(NULL, field[f].size == 4 ? ~0u : (2u << (8 * field[f].size)) - 1);

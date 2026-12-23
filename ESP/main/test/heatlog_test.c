@@ -457,6 +457,27 @@ static void test_room(void)
     CHECK("room: too small a buffer logs nothing", heatlog_end(&l) == 0 && heatlog_get(&l, out, 4) == 0);
 }
 
+// A value that stays as it is for more than 128 samples: the run is a varint, so a packed field is a protobuf packed
+// repeated uint32 as it is
+static void test_run(void)
+{
+    static heatlog_sample_t buf[1024];
+    heatlog_t l;
+    heatlog_init(&l, buf, sizeof(buf), 240);
+    uint32_t now = 1;
+    for (int s = 0; s <= 241; s++)
+        feed(&l, &now, s);
+    CHECK("run: a block packed", l.blocks == 1 && l.count == 1);
+    const uint8_t *p = l.pack + l.index[l.first].off, *data = p;
+    for (int f = 0; f < HEATLOG_FIELDS; f++)
+        while (*data++ & 128)
+            ; // The lengths of the fields
+    // t: 16, a change of 1 from the interval, then 239 that go on by the interval: a 0 and 238 more
+    static const uint8_t t[] = {2, 0, 128 | (238 & 127), 238 >> 7};
+    CHECK("run: the length of t", p[0] == sizeof(t));
+    CHECK("run: longer than 127 as a varint", !memcmp(data, t, sizeof(t)));
+}
+
 static void test_gap_and_clamp(void)
 {
     heatlog_sample_t buf[16], out[4];
@@ -518,6 +539,7 @@ int main(void)
     test_stable();
     test_pack();
     test_room();
+    test_run();
     test_gap_and_clamp();
     printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;

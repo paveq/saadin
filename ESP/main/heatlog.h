@@ -76,7 +76,8 @@ typedef struct {  // A block of samples, packed
 
 // The newest samples are held as they are, up to a block of them. A full block is packed and kept in a ring of
 // bytes, where the oldest blocks make way for it. Packed, each value is the change from the sample before, and a
-// value that stays as it is takes two bytes however long it stays: about 6 to 9 bytes a sample in place of 48.
+// value that stays as it is takes two bytes, three if it stays for more than 128 samples: about 6 to 9 bytes a sample
+// in place of 48.
 typedef struct {
     heatlog_sample_t *sample; // The newest samples, not packed yet
     uint32_t block;           // Samples in a block, 0 for no log
