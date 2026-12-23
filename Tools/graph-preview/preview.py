@@ -9,8 +9,9 @@ Then open http://localhost:8421/graph. The page is the device's, with d3.min.js,
 The log it draws is one of:
   --log FILE  a /graph.json saved earlier
   (none)      the newest graph-YYYY-MM-DDTHHMM.json in graph-logs/
-  --pull      the device's log, pulled once and saved in graph-logs/ as graph-<local time>.json, as the heat-review
-              skill's pull.py names it
+  --pull      the device's log, pulled once from /graph.pb (or /graph.json from firmware that does not have it) and
+              saved in graph-logs/ as graph-<local time>.json, the JSON that the heat-review skill's pull.py saves and
+              names so; read with its graphpb.py on the standard library
   --live      the device's log, asked for on each load as the page asks for it, so refresh works as on the device:
               /graph.pb as the device sends it, or /graph.json from firmware that does not have /graph.pb
 The page asks for /graph.pb and reads JSON there as well as protobuf. A saved log is sent as JSON, as /graph.json would
@@ -101,7 +102,16 @@ def live(host):
 
 
 def pull(host):
-    body, _ = fetch("http://%s/graph.json" % host)
+    try:
+        body, _ = fetch("http://%s/graph.pb" % host)
+        sys.path.insert(0, os.path.join(ROOT, ".claude", "skills", "heat-review", "scripts"))
+        sys.dont_write_bytecode = True  # Keep the skill folder to its sources
+        import graphpb
+        body = json.dumps(graphpb.parse(body), separators=(",", ":")).encode()  # As pull.py saves it
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+        body, _ = fetch("http://%s/graph.json" % host)
     n = len(json.loads(body).get("ago") or [])
     if not n:
         raise ValueError("the reply is not a heat log")
@@ -193,7 +203,7 @@ def main():
             try:
                 path, n = pull(args.host)
             except Exception as e:
-                sys.exit("Could not pull http://%s/graph.json: %s" % (args.host, e))
+                sys.exit("Could not pull the log of http://%s: %s" % (args.host, e))
             print("Pulled %d samples to %s" % (n, path))
         elif not path:
             logs = sorted(glob.glob(os.path.join(logdir(), "graph-[0-9]*.json")))

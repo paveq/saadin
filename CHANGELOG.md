@@ -10,7 +10,7 @@ Every user-visible change in Säädin since it was forked from upstream Faikout,
   - A reply that starts before the first sample asked for keeps those samples: the 12 hours loaded at first may be up to an hour more, and stay so as a refresh moves them on.
   - Choosing another range while the page is loading, or a refresh that comes meanwhile, stops that load: the device no longer goes on sending a reply nobody wants.
   - *Saved log* takes a saved `/graph.pb` too, as well as the JSON of `/graph.json` and of the heat-review skill.
-  - The graph preview tool sends a saved log where the page asks for `/graph.pb`, and with `--live` passes the device's `/graph.pb` through, or its `/graph.json` from firmware without it.
+  - The graph preview tool sends a saved log where the page asks for `/graph.pb`, and with `--live` passes the device's `/graph.pb` through, or its `/graph.json` from firmware without it. `--pull` takes `/graph.pb` too and saves the JSON that the heat-review skill saves, without the `protobuf` package.
   - The heat-review skill's `pull.py` takes the log from `/graph.pb` and saves it as before, in the form of `/graph.json`; from older firmware it takes `/graph.json`. It runs with `uv run --script` now, which gets it the `protobuf` package.
 - `/graph.json` stops when the client goes away. It used to go on through the whole log, each part of the reply waiting up to 5 s to be sent, and other pages of the device waited for it.
 - A value that stays as it is in the heating log for more than 128 samples (32 minutes) takes three bytes packed where it took two, so that a packed hour is protobuf as it is. The log holds a few percent less at most.

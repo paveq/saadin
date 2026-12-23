@@ -59,6 +59,11 @@ def test_reply_reads_as_graph_json(body, want):
     assert set(got) == set(want), set(got) ^ set(want)
 
 
+def test_standard_library_reads_it_too(body, want):
+    # preview.py reads it without the protobuf package
+    assert graphpb.parse(body) == graphpb.decode(body) == want
+
+
 def test_pull_takes_it_gzipped(body, want):
     asked = []
 
