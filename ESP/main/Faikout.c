@@ -1719,6 +1719,143 @@ static esp_err_t web_graphjs(httpd_req_t *req)
     return ESP_OK;
 }
 
+typedef struct { // A reply sent in chunks, gzipped if the client takes that and there is PSRAM for the compressor
+    httpd_req_t *req;
+    tdefl_compressor *z;
+    char *zbuf; // What the compressor has made
+    size_t size, zlen;
+    uint32_t crc, plain;
+    uint8_t failed; // A send failed, so the client has gone: nothing more is sent
+} chunked_t;
+
+static void chunked_start(chunked_t *c, httpd_req_t *req)
+{ // Gzipped if it can be: the log is long and much the same all through
+    memset(c, 0, sizeof(*c));
+    c->req = req;
+    c->size = 4096; // PSRAM if there is any
+    char accept[64] = "";
+    httpd_req_get_hdr_value_str(req, "Accept-Encoding", accept, sizeof(accept));
+    if (strstr(accept, "gzip") && (c->z = heap_caps_malloc(sizeof(*c->z), MALLOC_CAP_SPIRAM)) &&
+        (c->zbuf = mallocspi(c->size)) &&
+        tdefl_init(c->z, NULL, NULL, 1 | TDEFL_GREEDY_PARSING_FLAG) == TDEFL_STATUS_OKAY) {
+        static const uint8_t head[] = {0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 0xFF}; // gzip, deflate, no name or time
+        memcpy(c->zbuf, head, c->zlen = sizeof(head));
+        httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+    } else {
+        free(c->z);
+        free(c->zbuf);
+        c->z = NULL;
+        c->zbuf = NULL;
+    }
+}
+
+static void chunked_send(chunked_t *c, const void *data, size_t len, int last)
+{ // Send len bytes. When gzipping they go through the compressor, which sends as zbuf fills; last ends the gzip
+    if (c->failed)
+        return;
+    if (!c->z) {
+        if (len && httpd_resp_send_chunk(c->req, data, len) != ESP_OK)
+            c->failed = 1;
+        return;
+    }
+    if (len)
+        c->crc = esp_rom_crc32_le(c->crc, data, len);
+    c->plain += len;
+    const char *in = data;
+    while ((len || last) && !c->failed) {
+        size_t i = len, o = c->size - c->zlen;
+        tdefl_status st = tdefl_compress(c->z, in, &i, c->zbuf + c->zlen, &o, last ? TDEFL_FINISH : TDEFL_NO_FLUSH);
+        in += i;
+        len -= i;
+        c->zlen += o;
+        if (c->zlen == c->size || st != TDEFL_STATUS_OKAY) {
+            if (c->zlen && httpd_resp_send_chunk(c->req, c->zbuf, c->zlen) != ESP_OK)
+                c->failed = 1;
+            c->zlen = 0;
+        }
+        if (st != TDEFL_STATUS_OKAY)
+            break; // Done, or it failed and the reply is cut short
+    }
+    if (last && !c->failed) {
+        uint32_t tail[2] = {c->crc, c->plain}; // Little endian, as gzip has them
+        if (httpd_resp_send_chunk(c->req, (char *)tail, sizeof(tail)) != ESP_OK)
+            c->failed = 1;
+    }
+}
+
+static esp_err_t chunked_end(chunked_t *c)
+{ // End the reply and free what it took. ESP_FAIL if a send failed, so httpd closes the socket
+    chunked_send(c, NULL, 0, 1);
+    if (!c->failed && httpd_resp_send_chunk(c->req, NULL, 0) != ESP_OK)
+        c->failed = 1;
+    free(c->z);
+    free(c->zbuf);
+    return c->failed ? ESP_FAIL : ESP_OK;
+}
+
+static void graph_table(char *text, size_t size)
+{ // The demand table in use, as heatctl_settings parses it, for the level lines of the graph
+    extern revk_settings_t *revk_settings_find(const char *name, int *index); // ESP32-RevK settings_lib.h
+    heatctl_table_t table;
+    heatctl_parse_table(&table, demandtable ?: "", revk_settings_find("demandtable", NULL)->def);
+    heatctl_format_table(&table, text, size);
+}
+
+static void graph_query(httpd_req_t *req, uint32_t *span, uint32_t *since)
+{ // span=S for the last S seconds, since=N for the samples from number N on (the page asks for the ones it has not got
+    // yet, see graph.js)
+    char query[64], value[16];
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)))
+        return;
+    if (!httpd_query_key_value(query, "span", value, sizeof(value)))
+        *span = strtoul(value, NULL, 10);
+    if (!httpd_query_key_value(query, "since", value, sizeof(value)))
+        *since = strtoul(value, NULL, 10);
+}
+
+static esp_err_t web_graph_pb(httpd_req_t *req)
+{ // Heating log as protobuf (heatlog.proto): the packed blocks of the log as they are, oldest first, in one pass
+#ifdef CONFIG_REVK_WEB_AUTH
+    if (!web_auth_check(req))
+        return ESP_OK;
+#endif
+    char text[HEATCTL_LEVELS_MAX * 20];
+    graph_table(text, sizeof(text));
+    xSemaphoreTake(daikin.mutex, portMAX_DELAY);
+    size_t size = heatlog_pb_most(&heatlog) + sizeof(text) + 256; // A block, or the head
+    xSemaphoreGive(daikin.mutex);
+    uint8_t *buf = mallocspi(size);
+    if (!buf) {
+        httpd_resp_send_500(req);
+        return ESP_OK;
+    }
+    uint32_t span = ~0u, since = 0;
+    graph_query(req, &span, &since);
+    httpd_resp_set_type(req, "application/x-protobuf");
+    chunked_t c;
+    chunked_start(&c, req);
+    // Each block is copied with the log held, and sent once it is let go. One that has gone by the time it is asked
+    // for is skipped to the oldest held. A reply may start before the first sample asked for, at its block.
+    xSemaphoreTake(daikin.mutex, portMAX_DELAY);
+    uint32_t seq = heatlog_first(&heatlog, span, since), end = heatlog_end(&heatlog);
+    uint32_t len = heatlog_pb_head(&heatlog, buf, size, text, heatlogboot, uptime());
+    xSemaphoreGive(daikin.mutex);
+    if (len <= size)
+        chunked_send(&c, buf, len, 0);
+    else
+        end = seq; // Cannot be: the head fits
+    while (seq < end && !c.failed) {
+        xSemaphoreTake(daikin.mutex, portMAX_DELAY);
+        len = heatlog_pb_block(&heatlog, seq, buf, size, &seq);
+        xSemaphoreGive(daikin.mutex);
+        if (!len || len > size)
+            break;
+        chunked_send(&c, buf, len, 0);
+    }
+    free(buf);
+    return chunked_end(&c);
+}
+
 static esp_err_t web_graph_json(httpd_req_t *req)
 { // Heating log as columns: seconds ago, then each value (null if not known)
 #ifdef CONFIG_REVK_WEB_AUTH
@@ -1741,77 +1878,28 @@ static esp_err_t web_graph_json(httpd_req_t *req)
     xSemaphoreTake(daikin.mutex, portMAX_DELAY);
     uint32_t begin = heatlog_stable(&heatlog), end = heatlog_end(&heatlog);
     xSemaphoreGive(daikin.mutex);
-    // All of that is sent unless the query asks for less: span=S for the last S seconds, since=N for the samples from
-    // number N on (the page asks for the ones it has not got yet, see graph.js)
+    // All of that is sent unless the query asks for less
     uint32_t oldest = begin;
     {
-        char query[64], value[16];
-        if (!httpd_req_get_url_query_str(req, query, sizeof(query))) {
-            if (!httpd_query_key_value(query, "span", value, sizeof(value))) {
-                uint32_t span = strtoul(value, NULL, 10) / HEATLOG_INTERVAL;
-                if (span < end - begin)
-                    begin = end - span;
-            }
-            if (!httpd_query_key_value(query, "since", value, sizeof(value))) {
-                uint32_t since = strtoul(value, NULL, 10);
-                if (since > end)
-                    since = end;
-                if (since > begin)
-                    begin = since;
-            }
-        }
+        uint32_t span = ~0u, since = 0;
+        graph_query(req, &span, &since);
+        span /= HEATLOG_INTERVAL;
+        if (span < end - begin)
+            begin = end - span;
+        if (since > end)
+            since = end;
+        if (since > begin)
+            begin = since;
     }
     uint32_t n = end - begin, at = n, got = 0; // s holds got samples from sample at + gone of the n
     uint32_t now = uptime();
     size_t len = 0;
-    // Gzipped if the client takes that and there is PSRAM for it: the log is long and much the same all through
-    tdefl_compressor *z = NULL;
-    char *zbuf = NULL;
-    size_t zlen = 0;
-    uint32_t crc = 0, plain = 0;
+    chunked_t c;
+    chunked_start(&c, req);
+    void flush(void)
     {
-        char accept[64] = "";
-        httpd_req_get_hdr_value_str(req, "Accept-Encoding", accept, sizeof(accept));
-        if (strstr(accept, "gzip") && (z = heap_caps_malloc(sizeof(*z), MALLOC_CAP_SPIRAM)) &&
-            (zbuf = mallocspi(size)) && tdefl_init(z, NULL, NULL, 1 | TDEFL_GREEDY_PARSING_FLAG) == TDEFL_STATUS_OKAY) {
-            static const uint8_t head[] = {0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 0xFF}; // gzip, deflate, no name or time
-            memcpy(zbuf, head, zlen = sizeof(head));
-            httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
-        } else {
-            free(z);
-            z = NULL;
-        }
-    }
-    void flush(int last)
-    { // Send what is in the buffer. When gzipping it goes through the compressor, which sends as zbuf fills
-        if (!z) {
-            if (len)
-                httpd_resp_send_chunk(req, buf, len);
-            len = 0;
-            return;
-        }
-        crc = esp_rom_crc32_le(crc, (uint8_t *)buf, len);
-        plain += len;
-        const char *in = buf;
-        while (len || last) {
-            size_t i = len, o = size - zlen;
-            tdefl_status st = tdefl_compress(z, in, &i, zbuf + zlen, &o, last ? TDEFL_FINISH : TDEFL_NO_FLUSH);
-            in += i;
-            len -= i;
-            zlen += o;
-            if (zlen == size || st != TDEFL_STATUS_OKAY) {
-                if (zlen)
-                    httpd_resp_send_chunk(req, zbuf, zlen);
-                zlen = 0;
-            }
-            if (st != TDEFL_STATUS_OKAY)
-                break; // Done, or it failed and the reply is cut short
-        }
+        chunked_send(&c, buf, len, 0);
         len = 0;
-        if (last) {
-            uint32_t tail[2] = {crc, plain}; // Little endian, as gzip has them
-            httpd_resp_send_chunk(req, (char *)tail, sizeof(tail));
-        }
     }
     uint32_t want = 0, gone = 0; // The field being sent: the log is packed by field, so only that one is unpacked
     void only(size_t offset)
@@ -1820,7 +1908,9 @@ static esp_err_t web_graph_json(httpd_req_t *req)
         at = n; // Nothing read
     }
     const heatlog_sample_t *get(uint32_t i)
-    { // Sample i of the n, the field asked for only. NULL if it is no longer held after all
+    { // Sample i of the n, the field asked for only. NULL if it is no longer held after all, or the client has gone
+        if (c.failed)
+            return NULL;
         if (i < at || i >= at + part) {
             at = i;
             xSemaphoreTake(daikin.mutex, portMAX_DELAY);
@@ -1831,8 +1921,10 @@ static esp_err_t web_graph_json(httpd_req_t *req)
     }
     void out(const char *f, ...)
     { // Each item is short, send when the buffer is nearly full
+        if (c.failed)
+            return;
         if (len > size - 64)
-            flush(0);
+            flush();
         va_list ap;
         va_start(ap, f);
         len += vsnprintf(buf + len, size - len, f, ap);
@@ -1852,14 +1944,10 @@ static esp_err_t web_graph_json(httpd_req_t *req)
         }
     }
     httpd_resp_set_type(req, "application/json");
-    // The demand table in use, as heatctl_settings parses it, for the level lines of the graph. It is the first thing
-    // sent, so it fits the buffer though it is not short.
+    // The demand table is the first thing sent, so it fits the buffer though it is not short
     {
-        extern revk_settings_t *revk_settings_find(const char *name, int *index); // ESP32-RevK settings_lib.h
-        heatctl_table_t table;
         char text[HEATCTL_LEVELS_MAX * 20];
-        heatctl_parse_table(&table, demandtable ?: "", revk_settings_find("demandtable", NULL)->def);
-        heatctl_format_table(&table, text, sizeof(text));
+        graph_table(text, sizeof(text));
         out("{\"interval\":%d,\"table\":\"%s\",\"boot\":%lu,\"begin\":%lu,\"seq\":%lu,\"ago\":[", HEATLOG_INTERVAL,
             text, (unsigned long)heatlogboot, (unsigned long)oldest, (unsigned long)begin);
     }
@@ -1918,13 +2006,10 @@ static esp_err_t web_graph_json(httpd_req_t *req)
     for (int i = 0; i <= HEATCTL_SUB_REST; i++)
         out("%s\"%s\"", i ? "," : "", heatctl_sub_name(i));
     out("]}");
-    flush(1);
-    httpd_resp_send_chunk(req, NULL, 0);
-    free(z);
-    free(zbuf);
+    flush();
     free(buf);
     free(s);
-    return ESP_OK;
+    return chunked_end(&c);
 }
 
 static esp_err_t web_graph(httpd_req_t *req)
@@ -3895,9 +3980,10 @@ void app_main()
 
     if (webcontrol || websettings) {
         // Web interface
-        httpd_config_t config = revk_httpd_config(19);
+        httpd_config_t config = revk_httpd_config(20);
         if (heap_caps_get_total_size(MALLOC_CAP_SPIRAM))
-            config.stack_size = 12 * 1024; // /graph.json is gzipped by the ROM's deflate, which takes some 5K of stack
+            config.stack_size =
+                12 * 1024; // /graph.json and /graph.pb are gzipped by the ROM's deflate: some 5K of stack
         ESP_LOGE(TAG, "HTTPD stack %u sockets %u handlers %u", config.stack_size, config.max_open_sockets,
                  config.max_uri_handlers);
         if (!httpd_start(&webserver, &config)) {
@@ -3911,6 +3997,7 @@ void app_main()
                 revk_register_ws_uri(webserver, "/status", web_status);
                 revk_register_get_uri(webserver, "/graph", web_graph);
                 revk_register_get_uri(webserver, "/graph.json", web_graph_json);
+                revk_register_get_uri(webserver, "/graph.pb", web_graph_pb);
                 revk_register_get_uri(webserver, "/graph.js", web_graphjs);
                 revk_register_get_uri(webserver, "/common/basic_info", legacy_web_get_basic_info);
                 revk_register_get_uri(webserver, "/aircon/get_model_info", legacy_web_get_model_info);
