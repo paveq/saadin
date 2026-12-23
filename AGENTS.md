@@ -24,7 +24,7 @@ Säädin is a fork of Faikout (by RevK / Andrews & Arnold). Firmware only.
 
 - A C change under `ESP/` must build clean with `make <board>` (for example `make s3`, `make pico`) before it is called done.
 - Docs, tooling, and repo housekeeping changes need no firmware build.
-- A change to the graph page (`ESP/main/graph.js`) can be seen without flashing: `python3 -I Tools/graph-preview/preview.py` serves the page on localhost with `graph.js` from the tree and a log saved in `graph-logs/` (`--pull` pulls one from the device first, `--live` asks the device on each load, `--src` takes `graph.js` from another worktree). Its test is `python3 -I Tools/graph-preview/test_preview.py`.
+- A change to the graph page (`ESP/main/graph.js`) can be seen without flashing: `python3 -I Tools/graph-preview/preview.py` serves the page on localhost with `d3.min.js`, `protobuf.min.js` and `graph.js` from the tree and a log saved in `graph-logs/` (`--pull` pulls one from the device first, `--live` asks the device on each load, `--src` takes `graph.js` from another worktree). Its test is `python3 -I Tools/graph-preview/test_preview.py`.
 - Agents do not flash hardware. Flashing over USB and checking behaviour on the real unit is done by the human. State plainly what was built and tested and what was not.
 
 ## Testing
@@ -34,7 +34,7 @@ Säädin is a fork of Faikout (by RevK / Andrews & Arnold). Firmware only.
 - Run logic on the host where possible instead of on hardware:
   - Use the air-con simulators in `Tools/Simulators` (`faikin-s21`, `faikin-x50`, `s21-control`) to exercise protocol and control behaviour without a board. `make` there builds them; they need `popt`.
   - Where it makes sense, factor control logic (for example the demand PI loop and defrost inference) so it compiles and runs as a plain host unit test, separate from the on-device build.
-  - `make -C ESP test` runs the host tests. It needs `gcc`, and `node` for the test of the graph page's data logic (`ESP/main/graph.js`). It also builds the heat-review skill's `plant.c`, which runs `heatctl.c` against a model of the house and checks the size of `heatctl_params_t` and `heatctl_in_t`: when a change to either breaks that build, make `plant.c` follow in the same PR. And it runs the skill's `pbtest.py`, which reads a `/graph.pb` reply made by `heatlog.c` with the Python decoder: that needs `uv`, which fetches the `protobuf` package, and is skipped without it.
+  - `make -C ESP test` runs the host tests. It needs `gcc`, and `node` for the test of the graph page's data logic (`ESP/main/graph.js`), which also reads a `/graph.pb` reply that the C test writes with `heatlog.c`'s encoder and checks it against the JSON of the same samples. It also builds the heat-review skill's `plant.c`, which runs `heatctl.c` against a model of the house and checks the size of `heatctl_params_t` and `heatctl_in_t`: when a change to either breaks that build, make `plant.c` follow in the same PR. And it runs the skill's `pbtest.py`, which reads a `/graph.pb` reply made by `heatlog.c` with the Python decoder: that needs `uv`, which fetches the `protobuf` package, and is skipped without it.
 
 ## Heating data from a device
 
