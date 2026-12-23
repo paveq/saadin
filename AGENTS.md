@@ -24,7 +24,7 @@ Säädin is a fork of Faikout (by RevK / Andrews & Arnold). Firmware only.
 
 - A C change under `ESP/` must build clean with `make <board>` (for example `make s3`, `make pico`) before it is called done.
 - Docs, tooling, and repo housekeeping changes need no firmware build.
-- A change to the graph page (`ESP/main/graph.js`) can be seen without flashing: `python3 -I Tools/graph-preview/preview.py` serves the page on localhost with `d3.min.js`, `protobuf.min.js` and `graph.js` from the tree and a log saved in `graph-logs/` (`--pull` pulls one from the device first, `--live` asks the device on each load, `--src` takes `graph.js` from another worktree). Its test is `python3 -I Tools/graph-preview/test_preview.py`.
+- A change to the graph page (`ESP/main/graph.js`) can be seen without flashing: `python3 -I Tools/graph-preview/preview.py` serves the page on localhost with `d3.min.js`, `protobuf.min.js` and `graph.js` from the tree and a log saved in `graph-logs/` (`--live` asks the device on each load, `--src` takes `graph.js` from another worktree). `--pull` pulls a log from the device first; it reads the device's protobuf reply with the `protobuf` package, so run it as `uv run --script Tools/graph-preview/preview.py --pull`. Its test is `uv run --script Tools/graph-preview/test_preview.py`.
 - Agents do not flash hardware. Flashing over USB and checking behaviour on the real unit is done by the human. State plainly what was built and tested and what was not.
 
 ## Testing

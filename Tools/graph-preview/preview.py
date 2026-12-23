@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = ["protobuf>=7.35.1,<8"]  # For --pull only, as the heat-review skill's pull.py
+# ///
 """Preview the heating graph page (/graph) on this computer, with graph.js from the source tree, no flashing.
 
-Usage: python3 -I Tools/graph-preview/preview.py [--log FILE | --pull | --live] [--host saadin.local] [--port 8421]
+Usage: python3 -I Tools/graph-preview/preview.py [--log FILE | --live] [--host saadin.local] [--port 8421]
                                                   [--src DIR] [--fahrenheit]
+       uv run --script Tools/graph-preview/preview.py --pull [...]
 
 Then open http://localhost:8421/graph. The page is the device's, with d3.min.js, protobuf.min.js and graph.js read from
 --src (ESP/main of this tree by default) on every load, so an edit to graph.js shows on a reload of the page.
@@ -11,7 +16,8 @@ The log it draws is one of:
   (none)      the newest graph-YYYY-MM-DDTHHMM.json in graph-logs/
   --pull      the device's log, pulled once from /graph.pb (or /graph.json from firmware that does not have it) and
               saved in graph-logs/ as graph-<local time>.json, the JSON that the heat-review skill's pull.py saves and
-              names so; read with its graphpb.py on the standard library
+              names so. It is read with the skill's graphpb.py, which needs the protobuf package: run with
+              uv run --script, which gets it
   --live      the device's log, asked for on each load as the page asks for it, so refresh works as on the device:
               /graph.pb as the device sends it, or /graph.json from firmware that does not have /graph.pb
 The page asks for /graph.pb and reads JSON there as well as protobuf. A saved log is sent as JSON, as /graph.json would
@@ -107,7 +113,7 @@ def pull(host):
         sys.path.insert(0, os.path.join(ROOT, ".claude", "skills", "heat-review", "scripts"))
         sys.dont_write_bytecode = True  # Keep the skill folder to its sources
         import graphpb
-        body = json.dumps(graphpb.parse(body), separators=(",", ":")).encode()  # As pull.py saves it
+        body = json.dumps(graphpb.decode(body), separators=(",", ":")).encode()  # As pull.py saves it
     except urllib.error.HTTPError as e:
         if e.code != 404:
             raise

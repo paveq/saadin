@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = ["protobuf>=7.35.1,<8"]  # As preview.py, for --pull
+# ///
 """Test of preview.py: serves a log made up here, touches neither graph-logs/ nor the network beyond localhost.
 
-Run with: python3 -I Tools/graph-preview/test_preview.py
+Run with: uv run --script Tools/graph-preview/test_preview.py
+Under python3 -I, without the protobuf package, the checks of --pull reading /graph.pb are skipped.
 """
 import gzip
 import http.server
@@ -220,13 +225,18 @@ threading.Thread(target=dev.serve_forever, daemon=True).start()
 host = "127.0.0.1:%d" % dev.server_address[1]
 os.environ["HEATLOG_DIR"] = tempfile.mkdtemp()
 del asked[:]
-path, n = preview.pull(host)
-with open(path) as f:
-    saved = json.load(f)
-check("pull: /graph.pb, saved in graph-logs/", asked == ["/graph.pb"] and n == 10 and
-      os.path.dirname(path) == os.environ["HEATLOG_DIR"] and os.path.basename(path).startswith("graph-"))
-check("pull: saved as /graph.json gave it", all(saved[k] == log[k] for k in log) and saved["ago"] == log["ago"])
-check("pull: every column, not known as null", saved["outdoor"] == [None] * 10 and saved["fanset"] == [None] * 10)
+try:
+    import google.protobuf  # noqa: F401
+except ImportError:
+    print("Skipped the checks of --pull reading /graph.pb: they need the protobuf package, run with uv run --script")
+else:
+    path, n = preview.pull(host)
+    with open(path) as f:
+        saved = json.load(f)
+    check("pull: /graph.pb, saved in graph-logs/", asked == ["/graph.pb"] and n == 10 and
+          os.path.dirname(path) == os.environ["HEATLOG_DIR"] and os.path.basename(path).startswith("graph-"))
+    check("pull: saved as /graph.json gave it", all(saved[k] == log[k] for k in log) and saved["ago"] == log["ago"])
+    check("pull: every column, not known as null", saved["outdoor"] == [None] * 10 and saved["fanset"] == [None] * 10)
 old_firmware = True
 del asked[:]
 path, n = preview.pull(host)

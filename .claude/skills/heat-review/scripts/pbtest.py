@@ -59,9 +59,16 @@ def test_reply_reads_as_graph_json(body, want):
     assert set(got) == set(want), set(got) ^ set(want)
 
 
-def test_standard_library_reads_it_too(body, want):
-    # preview.py reads it without the protobuf package
-    assert graphpb.parse(body) == graphpb.decode(body) == want
+def test_a_newer_field_is_skipped_and_a_cut_reply_is_not_read(body, want):
+    assert graphpb.decode(body + b"\x78\x05\x82\x01\x02hi") == want  # Fields 15 and 16, which heatlog.proto has not
+    for cut in (5, len(body) - 3):
+        try:
+            graphpb.decode(body[:cut])
+            raise AssertionError("a reply cut at %d read" % cut)
+        except AssertionError:
+            raise
+        except Exception:  # The protobuf package's DecodeError, or a column short of its block
+            pass
 
 
 def test_pull_takes_it_gzipped(body, want):

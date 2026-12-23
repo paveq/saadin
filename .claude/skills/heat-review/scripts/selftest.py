@@ -367,48 +367,6 @@ def test_graph_pb_blocks_read_as_graph_json(d):
     assert got["seq"] == 8 and got["ago"] == [] and got["room"] == []
 
 
-def wire(head, blocks, more=b""):
-    """A reply of /graph.pb as heatlog.c writes it, of the head and the blocks of to_json(), and more fields after the
-    head"""
-    def var(v):
-        out = bytearray()
-        while v >= 128:
-            out.append(v & 127 | 128)
-            v >>= 7
-        return bytes(out + bytes([v]))
-
-    def field(num, v):  # A varint, or bytes with their length
-        return var(num << 3) + var(v) if isinstance(v, int) else var(num << 3 | 2) + var(len(v)) + v
-    out = field(1, 1) + field(2, head["interval"]) + field(3, head["table"].encode())
-    out += var(4 << 3 | 5) + head["boot"].to_bytes(4, "little") + field(5, head["begin"]) + field(6, head["now"])
-    out += b"".join(field(7, x.encode()) for x in head["states"]) + b"".join(field(8, x.encode()) for x in head["subs"])
-    out += more
-    for seq, n, cols in blocks:
-        b = field(1, seq) + field(2, n)
-        b += b"".join(field(3 + j, b"".join(var(z) for z in cols[c])) for j, c in enumerate(graphpb.COLUMNS))
-        out += field(9, b + field(40, b"a column of a newer firmware"))
-    return out
-
-
-def test_graph_pb_read_with_the_standard_library(d):
-    """parse() reads the bytes of /graph.pb without the protobuf package, as decode() does with it"""
-    head = {"interval": 15, "table": "500:1000", "boot": 0xC0FFEE42, "begin": 8, "now": 10000,
-            "states": ["off", "cold"], "subs": ["", "defrost"]}
-    cols = {c: pack([-500 & 0xFFFFFFFF if c == "outdoor" else i % 3 for i in range(200)]) for c in graphpb.COLUMNS}
-    cols.update(t=pack([100 + 15 * i for i in range(200)], 15), fanset=pack([255] * 200))
-    blocks = [(8, 200, cols)]
-    want = graphpb.to_json(head, blocks)
-    got = graphpb.parse(wire(head, blocks, more=b"\x78\x05\x82\x01\x02hi"))  # Fields 15 and 16, not known
-    assert got == want, [k for k in want if got.get(k) != want[k]]
-    assert got["outdoor"] == [-500] * 200 and got["fanset"] == [None] * 200 and got["boot"] == 0xC0FFEE42
-    for cut in (5, len(wire(head, blocks)) - 3):
-        try:
-            graphpb.parse(wire(head, blocks)[:cut])
-            raise AssertionError("a reply cut at %d read" % cut)
-        except ValueError:
-            pass
-
-
 def test_pull_takes_graph_json_from_older_firmware(d):
     """/graph.pb first; only a 404 for it, older firmware, falls back to /graph.json"""
     raw, asked = make_raw(1), []
