@@ -1,5 +1,6 @@
 // Saadin heating log (heatlog), see heatlog.h
 #include <math.h>
+#include <stddef.h>
 #include <string.h>
 #include "heatctl.h"
 #include "heatlog.h"
@@ -14,6 +15,184 @@ static int16_t scaled(float v, float scale)
     if (r <= HEATLOG_NONE)
         return HEATLOG_NONE + 1;
     return (int16_t)r;
+}
+
+// The fields of a sample, in the order they are packed. Packed, a field is the change of its value from the sample
+// before (from 0 for the first), less step, as a zigzag varint; a change of nothing is a 0 and then one byte, how many
+// more samples have none. A block is the length of each packed field, as varints, and then the fields.
+#define F(name, step) {offsetof(heatlog_sample_t, name), sizeof(((heatlog_sample_t *)0)->name), step}
+static const struct {
+    uint8_t off, size, step;
+} field[HEATLOG_FIELDS] = {
+    F(t, HEATLOG_INTERVAL), // The time goes on by the interval
+    F(room, 0),
+    F(outdoor, 0),
+    F(heatw, 0),
+    F(power, 0),
+    F(smoothed, 0),
+    F(liquid, 0),
+    F(comp, 0),
+    F(fan, 0),
+    F(intake, 0),
+    F(heatout, 0),
+    F(target, 0),
+    F(effective, 0),
+    F(setpoint, 0),
+    F(demand, 0),
+    F(integral, 0),
+    F(deficit, 0),
+    F(heattarget, 0),
+    F(scale, 0),
+    F(kp, 0),
+    F(ti, 0),
+    F(state, 0),
+    F(sub, 0),
+    F(fanset, 0),
+    F(quiet, 0),
+};
+#undef F
+
+static uint32_t load(const heatlog_sample_t *s, int f)
+{
+    const void *p = (const char *)s + field[f].off;
+    return field[f].size == 4   ? *(const uint32_t *)p
+           : field[f].size == 2 ? (uint32_t)*(const int16_t *)p
+                                : *(const uint8_t *)p;
+}
+
+static void store(heatlog_sample_t *s, int f, uint32_t v)
+{
+    void *p = (char *)s + field[f].off;
+    if (field[f].size == 4)
+        *(uint32_t *)p = v;
+    else if (field[f].size == 2)
+        *(int16_t *)p = (int16_t)v;
+    else
+        *(uint8_t *)p = (uint8_t)v;
+}
+
+static uint32_t put(uint8_t *o, uint32_t z)
+{ // z as a varint at o, or only its length if o is NULL
+    uint32_t n = 0;
+    for (; z >= 128; z >>= 7, n++)
+        if (o)
+            o[n] = 128 | (z & 127);
+    if (o)
+        o[n] = z;
+    return n + 1;
+}
+
+static uint32_t get(const uint8_t **p)
+{
+    uint32_t z = 0;
+    for (int s = 0;; s += 7) {
+        uint8_t c = *(*p)++;
+        z |= (uint32_t)(c & 127) << s;
+        if (c < 128)
+            return z;
+    }
+}
+
+static uint32_t pack_field(const heatlog_sample_t *s, uint32_t n, int f, uint8_t *o)
+{ // Field f of n samples packed at o, or only how long that is if o is NULL
+    uint32_t len = 0, prev = 0, i = 0;
+    while (i < n) {
+        uint32_t v = load(&s[i++], f), d = v - prev - field[f].step;
+        prev = v;
+        if (d) {
+            len += put(o ? o + len : NULL, (d << 1) ^ (uint32_t)((int32_t)d >> 31));
+            continue;
+        }
+        uint32_t run = 0; // More samples with no change
+        while (i < n && run < 255 && load(&s[i], f) == prev + field[f].step) {
+            prev += field[f].step;
+            run++;
+            i++;
+        }
+        if (o) {
+            o[len] = 0;
+            o[len + 1] = run;
+        }
+        len += 2;
+    }
+    return len;
+}
+
+static void unpack_field(const uint8_t *p, uint32_t n, int f, uint32_t from, uint32_t count, heatlog_sample_t *out)
+{ // Field f of samples from to from + count - 1, of the n packed at p, to out
+    uint32_t prev = 0, i = 0;
+    while (i < n && i < from + count) {
+        uint32_t z = get(&p), run = 1;
+        if (z)
+            prev += ((z >> 1) ^ -(z & 1)) + field[f].step;
+        else
+            run += *p++;
+        for (; run--; i++) {
+            if (!z)
+                prev += field[f].step;
+            if (i >= from && i < from + count)
+                store(&out[i - from], f, prev);
+        }
+    }
+}
+
+static uint32_t worst(uint32_t block)
+{ // The most bytes a block can pack to: each sample a change as large as the field can make, a run never shorter
+    uint32_t len = 0;
+    for (int f = 0; f < HEATLOG_FIELDS; f++) {
+        uint32_t flen = block * put(NULL, field[f].size == 4 ? ~0u : (2u << (8 * field[f].size)) - 1);
+        len += put(NULL, flen) + flen;
+    }
+    return len;
+}
+
+static int clash(const heatlog_t *l, uint32_t k, uint32_t pos, uint32_t len)
+{ // Is any block held, but for the oldest k, in the bytes from pos on
+    for (uint32_t i = k; i < l->blocks; i++) {
+        const heatlog_block_t *b = &l->index[(l->first + i) % l->slots];
+        if (b->off < pos + len && pos < b->off + b->len)
+            return 1;
+    }
+    return 0;
+}
+
+static uint32_t where(const heatlog_t *l, uint32_t len)
+{ // Where a block of len bytes packed next goes: in one piece
+    return l->head + len <= l->size ? l->head : 0;
+}
+
+static uint32_t evict(const heatlog_t *l, uint32_t len)
+{ // How many of the oldest blocks make way for a block of len bytes packed next. A shorter block never takes more.
+    uint32_t pos = where(l, len), k = 0;
+    while (k < l->blocks && (l->blocks - k == l->slots || clash(l, k, pos, len)))
+        k++;
+    return k;
+}
+
+static void pack(heatlog_t *l)
+{ // Pack the samples not packed yet as a block. The oldest blocks make way for it.
+    uint32_t flen[HEATLOG_FIELDS], len = 0, n = l->count;
+    for (int f = 0; f < HEATLOG_FIELDS; f++) {
+        flen[f] = pack_field(l->sample, n, f, NULL);
+        len += put(NULL, flen[f]) + flen[f];
+    }
+    l->count = 0;
+    if (len > l->size) { // No room for it at all: with it gone nothing older can stay (heatlog_init leaves room)
+        l->blocks = 0;
+        return;
+    }
+    uint32_t pos = where(l, len), k = evict(l, len);
+    l->first = (l->first + k) % l->slots;
+    l->blocks -= k;
+    heatlog_block_t *b = &l->index[(l->first + l->blocks++) % l->slots];
+    b->off = pos;
+    b->len = len;
+    l->head = pos + len;
+    uint8_t *o = l->pack + pos;
+    for (int f = 0; f < HEATLOG_FIELDS; f++)
+        o += put(o, flen[f]);
+    for (int f = 0; f < HEATLOG_FIELDS; f++)
+        o += pack_field(l->sample, n, f, o);
 }
 
 static void reset(heatlog_t *l, uint32_t now)
@@ -60,23 +239,38 @@ static void keep(heatlog_t *l, uint32_t now)
         .fanset = l->last.fanset,
         .quiet = l->last.quiet,
     };
-    l->sample[l->next] = s;
-    l->next = (l->next + 1) % l->n;
-    if (l->count < l->n)
-        l->count++;
+    if (l->count == l->block)
+        pack(l); // The newest block stays as it is until the next sample
+    l->sample[l->count++] = s;
     l->total++;
 }
 
-void heatlog_init(heatlog_t *l, heatlog_sample_t *buf, uint32_t n)
+void heatlog_init(heatlog_t *l, void *buf, uint32_t size, uint32_t block)
 {
     memset(l, 0, sizeof(*l));
+    uint32_t raw = block * sizeof(heatlog_sample_t);
+    if (!buf || !block || size <= raw)
+        return;
+    // A slot for each block the rest could hold at 2 bytes a sample, which is less than a block of samples that
+    // all change takes, but not so many that a block packed as large as it can be has no room
+    uint32_t slots = (size - raw) / (block * 2 + sizeof(heatlog_block_t)), most = worst(block);
+    if (size - raw < most + sizeof(heatlog_block_t))
+        return;
+    if (slots > (size - raw - most) / sizeof(heatlog_block_t))
+        slots = (size - raw - most) / sizeof(heatlog_block_t);
+    if (!slots)
+        return;
     l->sample = buf;
-    l->n = buf ? n : 0;
+    l->index = (void *)((char *)buf + raw);
+    l->slots = slots;
+    l->pack = (uint8_t *)(l->index + slots);
+    l->size = size - raw - slots * sizeof(heatlog_block_t);
+    l->block = block;
 }
 
 void heatlog_add(heatlog_t *l, const heatlog_in_t *in, uint32_t now)
 {
-    if (!l->n)
+    if (!l->block)
         return;
     if (!l->start)
         reset(l, now);
@@ -98,7 +292,7 @@ void heatlog_add(heatlog_t *l, const heatlog_in_t *in, uint32_t now)
 
 uint32_t heatlog_begin(const heatlog_t *l)
 {
-    return l->total - l->count;
+    return l->total - l->blocks * l->block - l->count;
 }
 
 uint32_t heatlog_end(const heatlog_t *l)
@@ -106,17 +300,56 @@ uint32_t heatlog_end(const heatlog_t *l)
     return l->total;
 }
 
+uint32_t heatlog_field(size_t offset)
+{
+    for (int f = 0; f < HEATLOG_FIELDS; f++)
+        if (field[f].off == offset)
+            return 1u << f;
+    return 0;
+}
+
+uint32_t heatlog_stable(const heatlog_t *l)
+{ // The blocks that would make way for the next block packed as large as it can be: it then takes no more
+    return heatlog_begin(l) + evict(l, worst(l->block)) * l->block;
+}
+
+uint32_t heatlog_read_fields(const heatlog_t *l, uint32_t seq, heatlog_sample_t *out, uint32_t max, uint32_t fields,
+                             uint32_t *gone)
+{
+    uint32_t begin = heatlog_begin(l), c = 0, g = seq < begin ? begin - seq : 0;
+    if (g > max)
+        g = max;
+    if (gone)
+        *gone = g;
+    seq += g;
+    max -= g;
+    if (seq < begin || seq >= l->total)
+        return 0;
+    while (c < max && seq + c < l->total) {
+        uint32_t at = seq + c - begin, k = at / l->block, from = at % l->block; // Sample from of block k
+        uint32_t n = k < l->blocks ? l->block : l->count;
+        uint32_t take = n - from < max - c ? n - from : max - c;
+        if (k < l->blocks) {
+            const uint8_t *p = l->pack + l->index[(l->first + k) % l->slots].off, *data = p;
+            uint32_t flen[HEATLOG_FIELDS];
+            for (int f = 0; f < HEATLOG_FIELDS; f++)
+                flen[f] = get(&data);
+            for (int f = 0; f < HEATLOG_FIELDS; data += flen[f++])
+                if (fields & (1u << f))
+                    unpack_field(data, n, f, from, take, out + c);
+        } else
+            for (uint32_t i = 0; i < take; i++)
+                for (int f = 0; f < HEATLOG_FIELDS; f++)
+                    if (fields & (1u << f))
+                        store(&out[c + i], f, load(&l->sample[from + i], f));
+        c += take;
+    }
+    return c;
+}
+
 uint32_t heatlog_read(const heatlog_t *l, uint32_t seq, heatlog_sample_t *out, uint32_t max)
 {
-    if (seq < heatlog_begin(l) || seq >= l->total)
-        return 0;
-    uint32_t c = l->total - seq; // Samples from seq to the newest
-    uint32_t first = (l->next + l->n - c) % l->n;
-    if (c > max)
-        c = max;
-    for (uint32_t i = 0; i < c; i++)
-        out[i] = l->sample[(first + i) % l->n];
-    return c;
+    return seq < heatlog_begin(l) ? 0 : heatlog_read_fields(l, seq, out, max, ~0u, NULL);
 }
 
 float heatlog_heatout(float flow, float out, float intake)
@@ -126,8 +359,6 @@ float heatlog_heatout(float flow, float out, float intake)
 
 uint32_t heatlog_get(const heatlog_t *l, heatlog_sample_t *out, uint32_t max)
 {
-    uint32_t c = l->count < max ? l->count : max;
-    for (uint32_t i = 0; i < c; i++) // The newest c, oldest first
-        out[i] = l->sample[(l->next + l->n - c + i) % l->n];
-    return c;
+    uint32_t c = l->total - heatlog_begin(l); // The newest max, oldest first
+    return heatlog_read(l, l->total - (c < max ? c : max), out, max);
 }

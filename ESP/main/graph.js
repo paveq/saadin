@@ -754,6 +754,8 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
         zb.append('span').text('Show ');
         [
             [0, 'All'],
+            [1209600, '2 weeks'],
+            [604800, '1 week'],
             [259200, '3 days'],
             [86400, '1 day'],
             [43200, '12 h'],

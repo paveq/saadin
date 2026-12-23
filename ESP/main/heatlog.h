@@ -2,6 +2,7 @@
 // Pure logic, no ESP-IDF calls, so it also builds as a host unit test (see test/heatlog_test.c)
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 #define HEATLOG_INTERVAL 15    // Seconds per sample
@@ -66,12 +67,28 @@ typedef struct { // One sample, temperatures in 0.01 °C, HEATLOG_NONE if not kn
 
 #define HEATLOG_MEANS 11 // room, outdoor, heatw, power, smoothed, liquid, comp, fan, intake, heatout, heattarget
 
+#define HEATLOG_FIELDS 25 // t and the 24 values of a sample
+
+typedef struct {  // A block of samples, packed
+    uint32_t off; // Where it is in the packed bytes
+    uint32_t len;
+} heatlog_block_t;
+
+// The newest samples are held as they are, up to a block of them. A full block is packed and kept in a ring of
+// bytes, where the oldest blocks make way for it. Packed, each value is the change from the sample before, and a
+// value that stays as it is takes two bytes however long it stays: about 6 to 9 bytes a sample in place of 48.
 typedef struct {
-    heatlog_sample_t *sample; // Ring of n samples
-    uint32_t n;               // Size of the ring
-    uint32_t count;           // Samples held
+    heatlog_sample_t *sample; // The newest samples, not packed yet
+    uint32_t block;           // Samples in a block, 0 for no log
+    uint32_t count;           // Samples not packed yet
+    heatlog_block_t *index;   // Ring of the blocks packed, oldest at first
+    uint32_t slots;           // Size of that ring
+    uint32_t first;
+    uint32_t blocks;          // Blocks held
+    uint8_t *pack;            // Packed bytes: each block in one piece
+    uint32_t size;            // Size of that
+    uint32_t head;            // Where the next block goes
     uint32_t total;           // Samples kept since the start
-    uint32_t next;            // Where the next sample goes
     uint32_t start;           // When the sample being built started, 0 for none yet
     float sum[HEATLOG_MEANS]; // Sample being built
     uint32_t num[HEATLOG_MEANS];
@@ -79,8 +96,10 @@ typedef struct {
     uint8_t defrost; // A defrost in the sample being built
 } heatlog_t;
 
-// Start an empty log in buf, n samples. buf may be NULL (n 0), then nothing is logged.
-void heatlog_init(heatlog_t *l, heatlog_sample_t *buf, uint32_t n);
+// Start an empty log in buf (aligned as malloc gives it), size bytes, packing block samples together.
+// buf holds a block of samples as they are, and the rest of it the packed ones. buf may be NULL, or too small for
+// that and one sample packed: then nothing is logged.
+void heatlog_init(heatlog_t *l, void *buf, uint32_t size, uint32_t block);
 
 // Add the inputs at now (s, must not go backwards, not 0). Call it about once a second. A sample is kept every
 // HEATLOG_INTERVAL seconds.
@@ -91,8 +110,23 @@ void heatlog_add(heatlog_t *l, const heatlog_in_t *in, uint32_t now);
 uint32_t heatlog_begin(const heatlog_t *l);
 uint32_t heatlog_end(const heatlog_t *l);
 
+// The oldest sample that is still held when the next block has been packed, however large that block packs and
+// however many of the oldest blocks make way for it. A reader that takes the log a part at a time over some while
+// starts here. It moves on only when a block is packed, and never back. It hides from such a reader the blocks that a
+// block packed as large as it can be would take the place of.
+uint32_t heatlog_stable(const heatlog_t *l);
+
 // Copy up to max samples from number seq on. Returns the number copied, 0 if seq is no longer held or not yet kept.
 uint32_t heatlog_read(const heatlog_t *l, uint32_t seq, heatlog_sample_t *out, uint32_t max);
+
+// Copy the samples numbered seq to seq + max - 1 that are held, only the fields in the mask: the rest of out is left
+// as it is, so a reader that takes the log a column at a time unpacks only that column. Returns the number copied.
+// Those before begin are no longer held: *gone (if gone is not NULL) is how many of them were asked for, and out[0]
+// is sample seq + *gone. heatlog_field gives the mask of the field at an offset in heatlog_sample_t, 0 if there is
+// none there.
+uint32_t heatlog_read_fields(const heatlog_t *l, uint32_t seq, heatlog_sample_t *out, uint32_t max, uint32_t fields,
+                             uint32_t *gone);
+uint32_t heatlog_field(size_t offset);
 
 // Estimated heat output (W): the air flow (m3/h) times the temperature rise from intake to out (°C) times the heat
 // capacity of air. NAN if any is not known.

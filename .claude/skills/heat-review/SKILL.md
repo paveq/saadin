@@ -19,7 +19,7 @@ home, and what was fitted from it. Never commit it, and keep figures from it out
 
 | File | What |
 |---|---|
-| `graph-<date>T<time>.json` | Logs exactly as the device sent them. Never edit or delete; the device forgets after 5 days or a restart |
+| `graph-<date>T<time>.json` | Logs exactly as the device sent them. Never edit or delete; the device forgets after some weeks or a restart |
 | `index.json` | When each log was pulled, and the firmware it came from |
 | `device.json` | The heating settings the device is running on, read from it at every pull, and where each value came from |
 | `location.json` | Roughly where the house is, and the weather stations nearest to it |
