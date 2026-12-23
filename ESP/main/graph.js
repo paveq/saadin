@@ -220,6 +220,21 @@ var Graph = (function () {
         return u8[i] == 123 ? fromJson(JSON.parse(new TextDecoder().decode(u8)), at) : decode(u8, at);
     }
 
+    function latest(get) {
+        // get(url, init), fetch as it is, that aborts the one before if that has not ended, as only the latest is
+        // wanted: the device then stops sending it. abort() aborts the one going.
+        var ctl = null;
+        function f(url) {
+            if (ctl) ctl.abort();
+            ctl = new AbortController();
+            return get(url, { signal: ctl.signal });
+        }
+        f.abort = function () {
+            if (ctl) ctl.abort();
+        };
+        return f;
+    }
+
     function merge(d, e, span) {
         // The log held d and the reply e of the samples since: one log, in which a sample held keeps its time. Of e
         // only the samples after the last one held are taken, as a reply may start at the start of the block that holds
@@ -777,6 +792,7 @@ var Graph = (function () {
         decode: decode,
         fromJson: fromJson,
         read: read,
+        latest: latest,
         merge: merge,
         prep: prep,
         levelPower: levelPower,
@@ -870,9 +886,12 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
             anT = 0,
             rfT = 0,
             rzT = 0;
-        var D, // The device's log as loaded so far, the span (s) asked for, 0 for all
+        var D, // The device's log as loaded so far, the span (s) asked for, 0 for all, and the fetch of it
             LS,
-            ldN = 0;
+            ldN = 0,
+            get = Graph.latest(function (url, init) {
+                return fetch(url, init);
+            });
         var xFull,
             zoom,
             brush,
@@ -962,6 +981,7 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
             .on('change', function () {
                 var f = this.files[0];
                 if (!f) return;
+                get.abort();
                 f.arrayBuffer()
                     .then(function (buf) {
                         var d = Graph.read(buf, f.lastModified);
@@ -2271,7 +2291,8 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                 want = SP ? Math.max(SP, LOAD) : 0,
                 next = D && (whole() || (want && want <= LS)) ? D.seq + D.n : null;
             clearTimeout(rfT);
-            fetch('/graph.pb' + (next != null ? '?since=' + next : want ? '?span=' + want : ''))
+            // The fetch before this, if it has not ended, is aborted
+            get('/graph.pb' + (next != null ? '?since=' + next : want ? '?span=' + want : ''))
                 .then(function (r) {
                     if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
                     return r.arrayBuffer();
@@ -2290,7 +2311,7 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                     show(d);
                 })
                 .catch(function (e) {
-                    if (!M) msg.text('Could not load the log: ' + e);
+                    if (!M && e.name != 'AbortError') msg.text('Could not load the log: ' + e);
                 })
                 .finally(function () {
                     if (RF && !saved && id == ldN) {

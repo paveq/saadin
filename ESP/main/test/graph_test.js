@@ -912,6 +912,26 @@ function prep(d, at, F) {
     });
 }
 
+// Only the latest fetch of the log is wanted: one that has not ended when another starts is aborted, so the device
+// stops sending it
+{
+    const asked = [];
+    const get = G.latest((url, init) => {
+        asked.push([url, init.signal]);
+        return new Promise(() => {});
+    });
+    get('/graph.pb?span=43200');
+    get('/graph.pb');
+    check(
+        'latest: a new fetch aborts the one before',
+        asked.length == 2 && asked[0][1].aborted && !asked[1][1].aborted && asked[1][0] == '/graph.pb'
+    );
+    get.abort();
+    check('latest: abort() aborts the one going', asked[1][1].aborted);
+    const done = G.latest(() => Promise.resolve('reply'));
+    done('/graph.pb').then(v => check('latest: the reply as it is', v == 'reply'));
+}
+
 // ---- /graph.pb ----
 const fs = require('fs'),
     path = require('path'),
@@ -1215,5 +1235,8 @@ function fails(f) {
     }
 }
 
-console.log(passed + ' passed, ' + failed + ' failed');
-process.exit(failed ? 1 : 0);
+setImmediate(() => {
+    // After the checks that wait for a promise
+    console.log(passed + ' passed, ' + failed + ' failed');
+    process.exit(failed ? 1 : 0);
+});
