@@ -93,6 +93,8 @@ test:	main/test/heatctl_test main/test/heatlog_test main/test/plant_check
 	./main/test/heatctl_test
 	./main/test/heatlog_test
 	node main/test/graph_test.js
+	@if command -v uv >/dev/null; then uv run --script ../.claude/skills/heat-review/scripts/pbtest.py; \
+	else echo "Skipped pbtest.py, the Python decoder of /graph.pb: it needs uv"; fi
 
 # The demand.table default from settings.def, so the test runs on the real default
 DEMAND_TABLE := $(shell sed -n 's/^s[[:space:]]*demand\.table[[:space:]]*\("[^"]*"\).*/\1/p' main/settings.def)
