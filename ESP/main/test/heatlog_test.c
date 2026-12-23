@@ -269,19 +269,6 @@ static void test_wrap(void)
     CHECK("wrap: max gives the newest", heatlog_get(&l, out, 3) == 3 && fed(&out[0], 37) && fed(&out[2], 39));
     CHECK("wrap: gone", heatlog_read(&l, begin - 1, out, 64) == 0);
     CHECK("wrap: read from the oldest", heatlog_read(&l, begin, out, 64) == held && fed(&out[0], begin));
-    // A part that starts before the oldest held: what is held of it, and how many before that are gone
-    uint32_t gone = 99;
-    CHECK("wrap: enough gone to read from before it", begin >= 5);
-    CHECK("wrap: from before the oldest, the ones held",
-          heatlog_read_fields(&l, begin - 3, out, 64, ~0u, &gone) == held && gone == 3 && fed(&out[0], begin) &&
-              fed(&out[held - 1], begin + held - 1));
-    gone = 99;
-    CHECK("wrap: from before the oldest, up to max", heatlog_read_fields(&l, begin - 3, out, 5, ~0u, &gone) == 2 &&
-                                                         gone == 3 && fed(&out[0], begin) && fed(&out[1], begin + 1));
-    gone = 99;
-    CHECK("wrap: all of it gone", heatlog_read_fields(&l, begin - 5, out, 4, ~0u, &gone) == 0 && gone == 4);
-    gone = 99;
-    CHECK("wrap: none gone", heatlog_read_fields(&l, begin, out, 64, ~0u, &gone) == held && gone == 0);
 }
 
 static uint32_t rnd(uint32_t *x)
@@ -295,15 +282,15 @@ static float big(uint32_t *x, float scale)
     return ((int)(rnd(x) % 65000) - 32500) / scale;
 }
 
-// From heatlog_stable on, what a reader takes stays held until the next block has been packed, however large that
-// packs and however many of the oldest blocks make way for it; and it moves on only as a block is packed. Over logs of
-// many sizes and block lengths, filled by blocks that pack to very different sizes, with a fixed seed.
-static void test_stable(void)
+// All that is held comes back as it was kept, however large each block packs and however many of the oldest blocks
+// make way for it, and the oldest held moves on only as a block is packed, never back. Over logs of many sizes and
+// block lengths, filled by blocks that pack to very different sizes, with a fixed seed.
+static void test_many(void)
 {
     static uint64_t buf[4096]; // Aligned as malloc gives it
     static heatlog_sample_t ref[3000], out[3000];
     uint32_t x = 20261222, runs = 0, packs = 0, first = 0, many = 0, wraps = 0, slotted = 0;
-    int held = 1, back = 0, early = 0, inside = 1;
+    int held = 1, back = 0, early = 0;
     for (int run = 0; run < 48; run++) {
         // The first a board without PSRAM, as Faikout.c has it, then ones made up
         uint32_t block = run ? 1 + rnd(&x) % 40 : 900 / HEATLOG_INTERVAL;
@@ -316,8 +303,8 @@ static void test_stable(void)
         if (run % 5 == 4)
             l.slots = 2 + rnd(&x) % 4; // As if the buffer had slots for a few blocks only
         runs++;
-        uint32_t now = 1, mode = 0, stable = heatlog_stable(&l), samples = run ? 3000 : 2000;
-        CHECK("stable: empty log from 0", stable == 0);
+        uint32_t now = 1, mode = 0, samples = run ? 3000 : 2000;
+        CHECK("many: empty log from 0", heatlog_begin(&l) == 0 && heatlog_end(&l) == 0);
         for (uint32_t s = 0; s < samples; s++) {
             heatlog_in_t in = in_demand();
             if (s % block == 0)
@@ -343,13 +330,12 @@ static void test_stable(void)
             uint32_t packed = l.total - l.count, blocks = l.blocks, head = l.head, begin = heatlog_begin(&l);
             for (int i = 0; i < I; i++)
                 heatlog_add(&l, &in, now++);
-            uint32_t end = heatlog_end(&l), now_stable = heatlog_stable(&l);
+            uint32_t end = heatlog_end(&l), now_begin = heatlog_begin(&l);
             if (end)
                 heatlog_get(&l, &ref[end - 1], 1); // The newest is held as it is: never unpacked here
-            inside &= now_stable >= heatlog_begin(&l) && now_stable <= end;
-            back |= now_stable < stable;
+            back |= now_begin < begin;
             if (l.total - l.count == packed) {
-                early |= now_stable != stable; // Not packed: the same, near a pack or not
+                early |= now_begin != begin; // Not packed: the same
                 continue;
             }
             packs++;
@@ -361,17 +347,15 @@ static void test_stable(void)
                 wraps++;
             if (blocks == l.slots)
                 slotted++;
-            uint32_t n = end - stable;
-            held &= heatlog_read(&l, stable, out, n) == n && !memcmp(out, ref + stable, n * sizeof(*out));
-            stable = now_stable;
+            uint32_t n = end - now_begin;
+            held &= heatlog_read(&l, now_begin, out, n) == n && !memcmp(out, ref + now_begin, n * sizeof(*out));
         }
     }
-    CHECK("stable: logs of many sizes", runs >= 30);
-    CHECK("stable: each held until the next block has been packed", held);
-    CHECK("stable: never back", !back);
-    CHECK("stable: moves only as a block is packed", !early);
-    CHECK("stable: between the oldest held and the end", inside);
-    CHECK("stable: blocks packed, the first eviction after start, two or more blocks making way for one, wraps to "
+    CHECK("many: logs of many sizes", runs >= 30);
+    CHECK("many: all held comes back as it was kept", held);
+    CHECK("many: the oldest held never back", !back);
+    CHECK("many: and it moves only as a block is packed", !early);
+    CHECK("many: blocks packed, the first eviction after start, two or more blocks making way for one, wraps to "
           "the start, and slots run out",
           packs > 5000 && first >= 30 && many > 200 && wraps > 1000 && slotted > 200);
 }
@@ -415,20 +399,6 @@ static void test_pack(void)
           heatlog_read(&l, 90, out, 100) == 10 && !memcmp(out, ref + 90, 10 * sizeof(*ref)));
     CHECK("pack: one sample", heatlog_read(&l, 47, out, 1) == 1 && !memcmp(out, ref + 47, sizeof(*ref)));
     CHECK("pack: get", heatlog_get(&l, out, 30) == 30 && !memcmp(out, ref + 70, 30 * sizeof(*ref)));
-    // A column at a time
-    uint32_t t = heatlog_field(offsetof(heatlog_sample_t, t)), power = heatlog_field(offsetof(heatlog_sample_t, power)),
-             quiet = heatlog_field(offsetof(heatlog_sample_t, quiet));
-    CHECK("fields: each has a bit of its own", t && power && quiet && t != power && power != quiet && t != quiet);
-    CHECK("fields: none between two", heatlog_field(1) == 0 && heatlog_field(sizeof(heatlog_sample_t)) == 0);
-    memset(out, 0x55, sizeof(out));
-    CHECK("fields: as many samples", heatlog_read_fields(&l, 3, out, 97, power | quiet, NULL) == 97);
-    int ok = 1, left = 1;
-    for (int i = 0; i < 97; i++) {
-        ok &= out[i].power == ref[3 + i].power && out[i].quiet == ref[3 + i].quiet;
-        left &= out[i].t == 0x55555555 && out[i].room == 0x5555 && out[i].state == 0x55;
-    }
-    CHECK("fields: the ones asked for", ok);
-    CHECK("fields: the rest left as it was", left);
 }
 
 // What changes little packs small, and the log holds as many blocks as it has bytes and slots for
@@ -766,8 +736,8 @@ static void test_pb(void)
 }
 
 // A log that has made way for its oldest blocks, with values that stay as they are for more than 128 samples. With
-// HEATLOG_PB_OUT set to a directory, the reply is written there as reply.pb, and as reply.json what /graph.json would
-// give for it, for the test of the Python decoder
+// HEATLOG_PB_OUT set to a directory, the reply is written there as reply.pb, and as reply.json the JSON that
+// /graph.json gave and pull.py saves for the same samples, for the tests of the page's and the Python decoder
 static void test_pb_wrap(void)
 {
     static uint64_t buf[4096];
@@ -846,7 +816,7 @@ int main(void)
     test_defrost();
     test_tuning();
     test_wrap();
-    test_stable();
+    test_many();
     test_pack();
     test_room();
     test_run();

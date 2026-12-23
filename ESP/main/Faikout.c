@@ -1856,164 +1856,8 @@ static esp_err_t web_graph_pb(httpd_req_t *req)
     return chunked_end(&c);
 }
 
-static esp_err_t web_graph_json(httpd_req_t *req)
-{ // Heating log as columns: seconds ago, then each value (null if not known)
-#ifdef CONFIG_REVK_WEB_AUTH
-    if (!web_auth_check(req))
-        return ESP_OK;
-#endif
-    // The log is read a part at a time, by sample number, so there is no copy of all of it and the columns still
-    // line up while samples are added. A full log gives up its oldest blocks when it packs the next one: what is sent
-    // starts where the log stays held through that, however many blocks it takes.
-    const uint32_t part = 256;
-    heatlog_sample_t *s = mallocspi(part * sizeof(*s));
-    const size_t size = 4096; // Reply buffer, PSRAM if there is any
-    char *buf = mallocspi(size);
-    if (!buf || !s) {
-        free(buf);
-        free(s);
-        httpd_resp_send_500(req);
-        return ESP_OK;
-    }
-    xSemaphoreTake(daikin.mutex, portMAX_DELAY);
-    uint32_t begin = heatlog_stable(&heatlog), end = heatlog_end(&heatlog);
-    xSemaphoreGive(daikin.mutex);
-    // All of that is sent unless the query asks for less
-    uint32_t oldest = begin;
-    {
-        uint32_t span = ~0u, since = 0;
-        graph_query(req, &span, &since);
-        span /= HEATLOG_INTERVAL;
-        if (span < end - begin)
-            begin = end - span;
-        if (since > end)
-            since = end;
-        if (since > begin)
-            begin = since;
-    }
-    uint32_t n = end - begin, at = n, got = 0; // s holds got samples from sample at + gone of the n
-    uint32_t now = uptime();
-    size_t len = 0;
-    chunked_t c;
-    chunked_start(&c, req);
-    void flush(void)
-    {
-        chunked_send(&c, buf, len, 0);
-        len = 0;
-    }
-    uint32_t want = 0, gone = 0; // The field being sent: the log is packed by field, so only that one is unpacked
-    void only(size_t offset)
-    {
-        want = heatlog_field(offset);
-        at = n; // Nothing read
-    }
-    const heatlog_sample_t *get(uint32_t i)
-    { // Sample i of the n, the field asked for only. NULL if it is no longer held after all, or the client has gone
-        if (c.failed)
-            return NULL;
-        if (i < at || i >= at + part) {
-            at = i;
-            xSemaphoreTake(daikin.mutex, portMAX_DELAY);
-            got = heatlog_read_fields(&heatlog, begin + i, s, n - i < part ? n - i : part, want, &gone);
-            xSemaphoreGive(daikin.mutex);
-        }
-        return i - at >= gone && i - at - gone < got ? &s[i - at - gone] : NULL;
-    }
-    void out(const char *f, ...)
-    { // Each item is short, send when the buffer is nearly full
-        if (c.failed)
-            return;
-        if (len > size - 64)
-            flush();
-        va_list ap;
-        va_start(ap, f);
-        len += vsnprintf(buf + len, size - len, f, ap);
-        va_end(ap);
-    }
-    void col(const char *tag, size_t offset)
-    {
-        only(offset);
-        out("],\"%s\":[", tag);
-        for (uint32_t i = 0; i < n; i++) {
-            const heatlog_sample_t *p = get(i);
-            int16_t v = p ? *(int16_t *)((char *)p + offset) : HEATLOG_NONE;
-            if (v == HEATLOG_NONE)
-                out("%snull", i ? "," : "");
-            else
-                out("%s%d", i ? "," : "", v);
-        }
-    }
-    httpd_resp_set_type(req, "application/json");
-    // The demand table is the first thing sent, so it fits the buffer though it is not short
-    {
-        char text[HEATCTL_LEVELS_MAX * 20];
-        graph_table(text, sizeof(text));
-        out("{\"interval\":%d,\"table\":\"%s\",\"boot\":%lu,\"begin\":%lu,\"seq\":%lu,\"ago\":[", HEATLOG_INTERVAL,
-            text, (unsigned long)heatlogboot, (unsigned long)oldest, (unsigned long)begin);
-    }
-    only(offsetof(heatlog_sample_t, t));
-    for (uint32_t i = 0, ago = 0; i < n; i++) {
-        const heatlog_sample_t *p = get(i);
-        ago = p ? now - p->t : ago > HEATLOG_INTERVAL ? ago - HEATLOG_INTERVAL : 0;
-        out("%s%lu", i ? "," : "", (unsigned long)ago);
-    }
-    col("room", offsetof(heatlog_sample_t, room));
-    col("outdoor", offsetof(heatlog_sample_t, outdoor));
-    col("heatw", offsetof(heatlog_sample_t, heatw));
-    col("power", offsetof(heatlog_sample_t, power));
-    col("target", offsetof(heatlog_sample_t, target));
-    col("effective", offsetof(heatlog_sample_t, effective));
-    col("setpoint", offsetof(heatlog_sample_t, setpoint));
-    col("demand", offsetof(heatlog_sample_t, demand));
-    col("smoothed", offsetof(heatlog_sample_t, smoothed));
-    col("integral", offsetof(heatlog_sample_t, integral));
-    col("deficit", offsetof(heatlog_sample_t, deficit));
-    col("heattarget", offsetof(heatlog_sample_t, heattarget));
-    col("scale", offsetof(heatlog_sample_t, scale));
-    col("kp", offsetof(heatlog_sample_t, kp));
-    col("ti", offsetof(heatlog_sample_t, ti));
-    col("liquid", offsetof(heatlog_sample_t, liquid));
-    col("comp", offsetof(heatlog_sample_t, comp));
-    col("fan", offsetof(heatlog_sample_t, fan));
-    col("intake", offsetof(heatlog_sample_t, intake));
-    col("heatout", offsetof(heatlog_sample_t, heatout));
-    only(offsetof(heatlog_sample_t, state));
-    out("],\"state\":[");
-    for (uint32_t i = 0; i < n; i++)
-        out("%s%u", i ? "," : "", get(i) ? get(i)->state : HEATCTL_OFF);
-    only(offsetof(heatlog_sample_t, sub));
-    out("],\"sub\":[");
-    for (uint32_t i = 0; i < n; i++)
-        out("%s%u", i ? "," : "", get(i) ? get(i)->sub : HEATCTL_SUB_NONE);
-    only(offsetof(heatlog_sample_t, fanset));
-    out("],\"fanset\":[");
-    for (uint32_t i = 0; i < n; i++)
-        if (!get(i) || get(i)->fanset == HEATLOG_NONE8)
-            out("%snull", i ? "," : "");
-        else
-            out("%s%u", i ? "," : "", get(i)->fanset);
-    only(offsetof(heatlog_sample_t, quiet));
-    out("],\"quiet\":[");
-    for (uint32_t i = 0; i < n; i++)
-        if (!get(i) || get(i)->quiet == HEATLOG_NONE8)
-            out("%snull", i ? "," : "");
-        else
-            out("%s%u", i ? "," : "", get(i)->quiet);
-    out("],\"states\":[");
-    for (int i = 0; i <= HEATCTL_NOSENSOR; i++)
-        out("%s\"%s\"", i ? "," : "", heatctl_state_name(i));
-    out("],\"subs\":[");
-    for (int i = 0; i <= HEATCTL_SUB_REST; i++)
-        out("%s\"%s\"", i ? "," : "", heatctl_sub_name(i));
-    out("]}");
-    flush();
-    free(buf);
-    free(s);
-    return chunked_end(&c);
-}
-
 static esp_err_t web_graph(httpd_req_t *req)
-{ // Graph of the heating log: graph.js draws it in the div from /graph.json
+{ // Graph of the heating log: graph.js draws it in the div from /graph.pb
 #ifdef CONFIG_REVK_WEB_AUTH
     if (!web_auth_check(req))
         return ESP_OK;
@@ -3982,8 +3826,7 @@ void app_main()
         // Web interface
         httpd_config_t config = revk_httpd_config(20);
         if (heap_caps_get_total_size(MALLOC_CAP_SPIRAM))
-            config.stack_size =
-                12 * 1024; // /graph.json and /graph.pb are gzipped by the ROM's deflate: some 5K of stack
+            config.stack_size = 12 * 1024; // /graph.pb is gzipped by the ROM's deflate: some 5K of stack
         ESP_LOGE(TAG, "HTTPD stack %u sockets %u handlers %u", config.stack_size, config.max_open_sockets,
                  config.max_uri_handlers);
         if (!httpd_start(&webserver, &config)) {
@@ -3996,7 +3839,6 @@ void app_main()
                 revk_register_get_uri(webserver, "/control", web_control);
                 revk_register_ws_uri(webserver, "/status", web_status);
                 revk_register_get_uri(webserver, "/graph", web_graph);
-                revk_register_get_uri(webserver, "/graph.json", web_graph_json);
                 revk_register_get_uri(webserver, "/graph.pb", web_graph_pb);
                 revk_register_get_uri(webserver, "/graph.js", web_graphjs);
                 revk_register_get_uri(webserver, "/common/basic_info", legacy_web_get_basic_info);

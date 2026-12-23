@@ -10,14 +10,14 @@
 // - Each column so has n samples.
 // - t is a uint32. room to ti are int16 (the low 16 bits, signed), -32768 if not known. state, sub, fanset and quiet
 //   are uint8 (the low 8 bits), 255 if not known for fanset and quiet.
-// - The units are those of heatlog_sample_t in heatlog.h (temperatures in 0.01 °C and so on), as /graph.json has
-//   them. A sample was now - t seconds before the reply.
+// - The units are those of heatlog_sample_t in heatlog.h (temperatures in 0.01 °C and so on), as the JSON of the
+//   heat-review skill's pull.py has them. A sample was now - t seconds before the reply.
 syntax = "proto3";
 
 message HeatLog {
   uint32 version = 1;         // 1
   uint32 interval = 2;        // Seconds per sample (HEATLOG_INTERVAL)
-  string table = 3;           // Demand table in use, as /graph.json sends it
+  string table = 3;           // Demand table in use, as heatctl_format_table writes it
   fixed32 boot = 4;           // Random, new each time the device starts: the sample numbers start again
   uint32 begin = 5;           // Number of the oldest sample the device holds
   uint32 now = 6;             // Device uptime (s) when the reply was made, the clock of column t

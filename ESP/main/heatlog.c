@@ -300,29 +300,9 @@ uint32_t heatlog_end(const heatlog_t *l)
     return l->total;
 }
 
-uint32_t heatlog_field(size_t offset)
+uint32_t heatlog_read(const heatlog_t *l, uint32_t seq, heatlog_sample_t *out, uint32_t max)
 {
-    for (int f = 0; f < HEATLOG_FIELDS; f++)
-        if (field[f].off == offset)
-            return 1u << f;
-    return 0;
-}
-
-uint32_t heatlog_stable(const heatlog_t *l)
-{ // The blocks that would make way for the next block packed as large as it can be: it then takes no more
-    return heatlog_begin(l) + evict(l, worst(l->block)) * l->block;
-}
-
-uint32_t heatlog_read_fields(const heatlog_t *l, uint32_t seq, heatlog_sample_t *out, uint32_t max, uint32_t fields,
-                             uint32_t *gone)
-{
-    uint32_t begin = heatlog_begin(l), c = 0, g = seq < begin ? begin - seq : 0;
-    if (g > max)
-        g = max;
-    if (gone)
-        *gone = g;
-    seq += g;
-    max -= g;
+    uint32_t begin = heatlog_begin(l), c = 0;
     if (seq < begin || seq >= l->total)
         return 0;
     while (c < max && seq + c < l->total) {
@@ -335,21 +315,12 @@ uint32_t heatlog_read_fields(const heatlog_t *l, uint32_t seq, heatlog_sample_t 
             for (int f = 0; f < HEATLOG_FIELDS; f++)
                 flen[f] = get(&data);
             for (int f = 0; f < HEATLOG_FIELDS; data += flen[f++])
-                if (fields & (1u << f))
-                    unpack_field(data, n, f, from, take, out + c);
+                unpack_field(data, n, f, from, take, out + c);
         } else
-            for (uint32_t i = 0; i < take; i++)
-                for (int f = 0; f < HEATLOG_FIELDS; f++)
-                    if (fields & (1u << f))
-                        store(&out[c + i], f, load(&l->sample[from + i], f));
+            memcpy(out + c, l->sample + from, take * sizeof(*out));
         c += take;
     }
     return c;
-}
-
-uint32_t heatlog_read(const heatlog_t *l, uint32_t seq, heatlog_sample_t *out, uint32_t max)
-{
-    return seq < heatlog_begin(l) ? 0 : heatlog_read_fields(l, seq, out, max, ~0u, NULL);
 }
 
 float heatlog_heatout(float flow, float out, float intake)
@@ -455,7 +426,7 @@ uint32_t heatlog_pb_most(const heatlog_t *l)
 }
 
 uint32_t heatlog_first(const heatlog_t *l, uint32_t span, uint32_t since)
-{ // As /graph.json takes them: the span a whole number of samples back from the end
+{ // The span a whole number of samples back from the end, since no further than the end
     uint32_t begin = heatlog_begin(l), end = l->total;
     span /= HEATLOG_INTERVAL;
     if (span < end - begin)

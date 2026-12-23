@@ -111,23 +111,8 @@ void heatlog_add(heatlog_t *l, const heatlog_in_t *in, uint32_t now);
 uint32_t heatlog_begin(const heatlog_t *l);
 uint32_t heatlog_end(const heatlog_t *l);
 
-// The oldest sample that is still held when the next block has been packed, however large that block packs and
-// however many of the oldest blocks make way for it. A reader that takes the log a part at a time over some while
-// starts here. It moves on only when a block is packed, and never back. It hides from such a reader the blocks that a
-// block packed as large as it can be would take the place of.
-uint32_t heatlog_stable(const heatlog_t *l);
-
 // Copy up to max samples from number seq on. Returns the number copied, 0 if seq is no longer held or not yet kept.
 uint32_t heatlog_read(const heatlog_t *l, uint32_t seq, heatlog_sample_t *out, uint32_t max);
-
-// Copy the samples numbered seq to seq + max - 1 that are held, only the fields in the mask: the rest of out is left
-// as it is, so a reader that takes the log a column at a time unpacks only that column. Returns the number copied.
-// Those before begin are no longer held: *gone (if gone is not NULL) is how many of them were asked for, and out[0]
-// is sample seq + *gone. heatlog_field gives the mask of the field at an offset in heatlog_sample_t, 0 if there is
-// none there.
-uint32_t heatlog_read_fields(const heatlog_t *l, uint32_t seq, heatlog_sample_t *out, uint32_t max, uint32_t fields,
-                             uint32_t *gone);
-uint32_t heatlog_field(size_t offset);
 
 // Estimated heat output (W): the air flow (m3/h) times the temperature rise from intake to out (°C) times the heat
 // capacity of air. NAN if any is not known.

@@ -21,7 +21,7 @@ home, and what was fitted from it. Never commit it, and keep figures from it out
 
 | File | What |
 |---|---|
-| `graph-<date>T<time>.json` | Logs as the device sent them, in the form of its `/graph.json`. Never edit or delete; the device forgets after some weeks or a restart |
+| `graph-<date>T<time>.json` | Logs as the device sent them, in the form of the `/graph.json` of older firmware. Never edit or delete; the device forgets after some weeks or a restart |
 | `index.json` | When each log was pulled, and the firmware it came from |
 | `device.json` | The heating settings the device is running on, read from it at every pull, and where each value came from |
 | `location.json` | Roughly where the house is, and the weather stations nearest to it |
@@ -53,9 +53,9 @@ python3 -I .claude/skills/heat-review/scripts/weather.py    # sun, wind and humi
 ```
 
 `pull.py` only makes GET requests to the device. It takes the log from `/graph.pb`, gzipped protobuf
-(`ESP/main/heatlog.proto`), which is much quicker for the device than `/graph.json`, and saves it as the JSON that
-`/graph.json` gives, so every log in `graph-logs/` reads the same. Firmware without `/graph.pb` answers 404, and then
-it takes `/graph.json`. Each pull takes the whole log. It prints whether the log continues the previous one or not, and
+(`ESP/main/heatlog.proto`), which is much quicker for the device than the `/graph.json` of older firmware, and saves it
+as the JSON that `/graph.json` gave, so every log in `graph-logs/` reads the same. Firmware without `/graph.pb` answers
+404, and then it takes `/graph.json`. Each pull takes the whole log. It prints whether the log continues the previous one or not, and
 flags a firmware or settings change since the last pull. Act on those flags: data before and after a firmware change
 or a settings change are two different experiments, so analyse them apart and say so.
 
@@ -246,7 +246,7 @@ follows the repo's rules (worktree, failing test first, PR, no merge without app
   their sizes, and `make -C ESP test` builds it, so this should show when the firmware changes and not here). Fix
   `scripts/plant.c` to follow (it is a harness): give each new field its value, pass a new setting through
   `SETTING_ENV` in `sim.py`, update the sizes, then rerun `compare` to see that nothing else moved.
-- **New columns in `/graph.json`, or renamed ones:** `scripts/heatlog.py` loads whatever columns exist; add the
+- **New columns in the log, or renamed ones:** `scripts/heatlog.py` loads whatever columns exist; add the
   scaling or an alias there, and use the column in `report.py` where it helps. A new column of the log is also a new
   field of `Block` in `ESP/main/heatlog.proto`: add it to `COLUMNS` and `JSON_COLUMNS` in `scripts/graphpb.py`, and
   make `scripts/heatlog_pb2.py` again with the command at the top of `graphpb.py`.
