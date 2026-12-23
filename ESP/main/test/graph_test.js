@@ -712,6 +712,100 @@ function log(n, f, table) {
     check('slope: none without hours', G.integralSlope([], 3) == null);
 }
 
+// Not known is NaN as well as null, to all that reads the series
+{
+    check('known', G.known(0) && G.known(-1.5) && !G.known(null) && !G.known(undefined) && !G.known(NaN));
+    check('base: NaN is not known', G.base([NaN, 3, 5], 0, 2) == 3 && G.base([1, NaN, NaN], 1, 2) == 0);
+    const t = [0, 1000, 2000, 3000, 4000, 5000],
+        x = ms => ms / 1000,
+        y = w => 100 - w;
+    check(
+        'path: NaN breaks the line as null does',
+        G.path(t, [0, 10, 20, NaN, 40, 50], 0, x, y, 0, 5, 100) == G.path(t, [0, 10, 20, null, 40, 50], 0, x, y, 0, 5, 100)
+    );
+    const T = [],
+        V = [];
+    for (let i = 0; i < 10000; i++) {
+        T.push(i * 10);
+        V.push(i == 7000 ? NaN : i == 5000 ? 90 : 20);
+    }
+    check('path: NaN breaks the line of many samples', G.path(T, V, 0, x, y, 0, 9999, 100).split('M').length == 3);
+    // Demand control and target control by turns, defrosts, and a value not known here and there in each column
+    const rich = i => {
+        const h = Math.floor(i / 240),
+            cold = h % 2 == 1,
+            c = i % 280,
+            def = i > 100 && c >= 100 && c < 130;
+        return {
+            state: cold ? 'cold' : i % 97 == 0 ? 'idle' : 'demand',
+            sub: def ? 'defrost' : c >= 130 && c < 140 ? 'hold' : '',
+            demand: cold ? 100 : [40, 95, 100][h % 3],
+            quiet: i % 5 ? h % 2 : null,
+            power: i % 17 ? (def ? 500 : 900 + (i % 7) * 10) : null,
+            heatout: i % 19 ? (def ? 0 : 2800 + (i % 11) * 10) : null,
+            outdoor: i % 23 ? -500 - h * 30 : null,
+            smoothed: i % 29 ? 2150 + (i % 13) : null,
+            target: 2200,
+            effective: i % 31 ? 2200 : null,
+            integral: cold ? 2190 + (i % 9) : 1200,
+            heattarget: cold ? 2300 + (i % 5) : 2500,
+            kp: cold ? 200 : 900,
+            ti: cold ? 540 : 90,
+            deficit: cold ? (i % 37 ? 22500 + (i % 50) : null) : -40,
+            scale: cold ? -1000 + (i % 100) : 300,
+            heatw: 1500,
+            intake: 2300,
+            setpoint: 2150,
+            liquid: 4000,
+            fan: 900,
+            comp: 50,
+            fanset: i % 3
+        };
+    };
+    function conv(m, f) {
+        // m with f applied to each value of every series, and of every column of its log that is a plain list
+        const map = (a, c) =>
+            (Array.isArray(a) || a instanceof Float64Array) &&
+            ['state', 'sub', 'lev', 'states', 'subs', 'levels'].indexOf(c) < 0
+                ? Array.from(a, f)
+                : a;
+        const o = {},
+            d = {};
+        Object.keys(m).forEach(c => (o[c] = map(m[c], c)));
+        Object.keys(m.d).forEach(c => (d[c] = map(m.d[c], c)));
+        o.d = d;
+        return o;
+    }
+    function sums(m) {
+        // All that the range shown is summed up in, with NaN told from null
+        const k = m.k - 1,
+            s = G.defrostStarts(m, 0, k);
+        return JSON.stringify(
+            [
+                G.levelPower(m, 0, k),
+                G.offTarget(m, 0, k, 0.1),
+                G.integralByOutdoor(m, 0, k),
+                G.figures(m, 0, k),
+                G.cycles(m, s),
+                G.through(m, s, 10, 45),
+                s
+            ],
+            (c, v) => (typeof v == 'number' && v !== v ? 'NaN' : v)
+        );
+    }
+    const at = 277778 * 3600000 - 15000;
+    [0, 1].forEach(F => {
+        const m = G.prep(log(2400, rich), at, F),
+            want = sums(m);
+        check(
+            'the log has all that is summed up',
+            /"defrosts":9/.test(want) && /"key":"95"/.test(want) && /"integral":/.test(want) && /"cop":2\.8/.test(want)
+        );
+        check('summed up with NaN for not known, ' + F, sums(conv(m, v => (v == null ? NaN : v))) == want);
+        check('summed up with null for not known, ' + F, sums(conv(m, v => (v !== v ? null : v))) == want);
+    });
+}
+
 // ---- /graph.pb ----
 const fs = require('fs'),
     path = require('path'),

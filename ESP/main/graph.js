@@ -62,6 +62,11 @@ var Graph = (function () {
     var SHADED = { defrost: 1, hold: 1, rest: 1, idle: 1, nosensor: 1 }; // Sub-states, then states
     var FAN = ['auto', '1', '2', '3', '4', '5', 'quiet']; // The fan setting by its number
 
+    function known(v) {
+        // Whether v is a value: null or NaN is not known
+        return v != null && v === v;
+    }
+
     function runmean(num, den, win, min) {
         // Mean of num over the last win samples, or sum(num)/sum(den). null with fewer than min samples
         var ps = [0],
@@ -479,7 +484,7 @@ var Graph = (function () {
             j;
         for (i = i0; i <= i1; i++) {
             var lv = m.lev[i],
-                ok = lv != null && d.power[i] != null;
+                ok = lv != null && known(d.power[i]);
             for (j = 0; ok && j <= settle; j++) ok = i - j >= 0 && m.lev[i - j] === lv && m.sb(i - j) == '';
             if (ok) (by[lv] = by[lv] || []).push(d.power[i]);
         }
@@ -516,7 +521,7 @@ var Graph = (function () {
             by = {},
             i;
         for (i = i0; i <= i1; i++)
-            if (m.st(i) == 'cold' && m.sb(i) != 'defrost' && m.avg[i] != null && m.effective[i] != null)
+            if (m.st(i) == 'cold' && m.sb(i) != 'defrost' && known(m.avg[i]) && known(m.effective[i]))
                 v.push(m.avg[i] - m.effective[i]);
         v.sort(function (a, b) {
             return a - b;
@@ -547,7 +552,7 @@ var Graph = (function () {
                 done();
                 cur = { h: h, n: 0, si: 0, so: 0 };
             }
-            if (m.st(i) == 'cold' && m.cint[i] != null && m.outdoor[i] != null) {
+            if (m.st(i) == 'cold' && known(m.cint[i]) && known(m.outdoor[i])) {
                 cur.n++;
                 cur.si += m.cint[i];
                 cur.so += m.outdoor[i];
@@ -619,15 +624,15 @@ var Graph = (function () {
         for (var i = i0; i <= i1; i++) {
             var p = d.power[i],
                 q = d.heatout[i];
-            if (p != null) add(power, p);
-            if (q != null) add(heat, q);
-            if (p != null && q != null) {
+            if (known(p)) add(power, p);
+            if (known(q)) add(heat, q);
+            if (known(p) && known(q)) {
                 sh += q;
                 sp += p;
             }
             if (m.sb(i) == 'defrost') def++;
-            if (m.outs[i] != null) add(out, m.outs[i]);
-            if (m.room[i] != null && m.effective[i] != null) add(room, m.room[i] - m.effective[i]);
+            if (known(m.outs[i])) add(out, m.outs[i]);
+            if (known(m.room[i]) && known(m.effective[i])) add(room, m.room[i] - m.effective[i]);
         }
         return {
             hours: n * h,
@@ -653,12 +658,12 @@ var Graph = (function () {
                 n = 0,
                 no = 0;
             for (var i = starts[j]; i < starts[j + 1]; i++) {
-                if (d.heatout[i] != null && d.power[i] != null) {
+                if (known(d.heatout[i]) && known(d.power[i])) {
                     sh += d.heatout[i];
                     sp += d.power[i];
                     n++;
                 }
-                if (m.outdoor[i] != null) {
+                if (known(m.outdoor[i])) {
                     so += m.outdoor[i];
                     no++;
                 }
@@ -677,11 +682,11 @@ var Graph = (function () {
             lines = [],
             j;
         starts.forEach(function (s) {
-            if (m.room[s] == null) return;
+            if (!known(m.room[s])) return;
             var ln = [];
             for (j = a0; j <= a1; j++) {
                 var v = s + j >= 0 && s + j < m.k ? m.room[s + j] : null;
-                ln.push(v == null ? null : v - m.room[s]);
+                ln.push(known(v) ? v - m.room[s] : null);
             }
             lines.push(ln);
         });
@@ -706,14 +711,14 @@ var Graph = (function () {
 
     function base(v, i0, i1) {
         // The first value from i0 to i1, for a line drawn as its change since the left edge. 0 with none there.
-        for (var i = i0; i <= i1; i++) if (v[i] != null) return v[i];
+        for (var i = i0; i <= i1; i++) if (known(v[i])) return v[i];
         return 0;
     }
 
     function path(t, v, step, x, y, i0, i1, width) {
-        // SVG path through samples i0 to i1, x(t) and y(v) in pixels, broken at a null. A stepped line holds each value
-        // back to the sample before. With more than two samples a pixel it draws the least and most of each pixel
-        // column.
+        // SVG path through samples i0 to i1, x(t) and y(v) in pixels, broken where a value is not known. A stepped line
+        // holds each value back to the sample before. With more than two samples a pixel it draws the least and most of
+        // each pixel column.
         var o = '',
             pen = false,
             i,
@@ -721,7 +726,7 @@ var Graph = (function () {
             py;
         if (i1 - i0 < 2 * width) {
             for (i = i0; i <= i1; i++) {
-                if (v[i] == null) {
+                if (!known(v[i])) {
                     pen = false;
                     continue;
                 }
@@ -746,7 +751,7 @@ var Graph = (function () {
             b = null;
         }
         for (i = i0; i <= i1; i++) {
-            if (v[i] == null) {
+            if (!known(v[i])) {
                 flush();
                 pen = false;
                 continue;
@@ -768,6 +773,7 @@ var Graph = (function () {
     return {
         COLUMNS: COLUMNS,
         FAN: FAN,
+        known: known,
         decode: decode,
         legacy: legacy,
         merge: merge,
@@ -792,7 +798,8 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
     (function () {
         'use strict';
         var F = +window.F || 0,
-            U = F ? '℉' : '℃';
+            U = F ? '℉' : '℃',
+            known = Graph.known;
         var C = {
             red: '#e34948',
             blue: '#2a78d6',
@@ -1216,9 +1223,7 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                 }
             ];
             function any(se) {
-                return se.v.some(function (v) {
-                    return v != null;
-                });
+                return se.v.some(known);
             }
             return g.filter(function (gr) {
                 // Only what the log has, the time axis under the last strip of each group
@@ -1257,7 +1262,7 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
             return new Date(v).toLocaleString([], o);
         }
         function num(v, dp) {
-            return v == null
+            return !known(v)
                 ? '–'
                 : v
                       .toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp })
@@ -1346,13 +1351,13 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                 // The scale fits what is in the range shown
                 for (var i = I0; i <= I1; i++) {
                     var v = se.v[i];
-                    if (v != null) {
+                    if (known(v)) {
                         v -= se.b;
                         if (v < lo) lo = v;
                         if (v > hi) hi = v;
                     }
                     v = se.lo ? se.lo[i] : null;
-                    if (v != null && v < lo) lo = v;
+                    if (known(v) && v < lo) lo = v;
                 }
             });
             if (lo == Infinity) {
@@ -1468,7 +1473,7 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                     var area = d3
                         .area()
                         .defined(function (i) {
-                            return se.v[i] != null && se.lo[i] != null;
+                            return known(se.v[i]) && known(se.lo[i]);
                         })
                         .x(function (i) {
                             return px(M.t[i]);
@@ -1496,7 +1501,7 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                     var area = d3
                         .area()
                         .defined(function (i) {
-                            return se.v[i] != null;
+                            return known(se.v[i]);
                         })
                         .x(function (i) {
                             return px(M.t[i]);
@@ -1603,7 +1608,7 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                     .attr('y1', s.T)
                     .attr('y2', s.cfg.h - s.B);
                 var vis = s.cfg.series.filter(function (se) {
-                    return !se.off && !se.lo && se.v[i] != null;
+                    return !se.off && !se.lo && known(se.v[i]);
                 });
                 var c = s.gD.selectAll('circle').data(on ? vis : []);
                 c.exit().remove();
@@ -1622,8 +1627,8 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                     });
                 s.cfg.series.forEach(function (se) {
                     var t = num(se.v[i], s.cfg.dp);
-                    if (se.lo && se.v[i] != null) t = num(se.lo[i], s.cfg.dp) + '–' + t; // A band
-                    if (se.base && se.v[i] != null) t = signed(se.v[i] - se.b, s.cfg.dp);
+                    if (se.lo && known(se.v[i])) t = num(se.lo[i], s.cfg.dp) + '–' + t; // A band
+                    if (se.base && known(se.v[i])) t = signed(se.v[i] - se.b, s.cfg.dp);
                     se.val.text(se.off ? '' : t);
                 });
             });
@@ -1952,9 +1957,7 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                     .range([PH - PB, PT]);
                 var gen = d3
                     .line()
-                    .defined(function (v) {
-                        return v != null;
-                    })
+                    .defined(known)
                     .x(function (v, j) {
                         return x3((th.a0 + j) / th.per);
                     })
