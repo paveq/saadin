@@ -3,6 +3,12 @@
 prek = "0.5.2"
 # popt for the host tools (revk_settings, simulators); their Makefiles find it with `mise where`.
 "conda:popt" = "1.19"
+# Runs the Python that reads the device's protobuf log, and gets it the protobuf package it asks for: the heat-review
+# skill's pull.py and pbtest.py, and Tools/graph-preview (preview.py --pull, test_preview.py). It also runs grpcio-tools
+# to make heatlog_pb2.py again from ESP/main/heatlog.proto (the command is in the skill's graphpb.py).
+uv = "0.12.21"
+# The test of the graph page's data logic (make -C ESP test runs ESP/main/test/graph_test.js).
+node = "24"
 
 [tools.'github:espressif/idf-im-ui']
 # ESP-IDF Installation Manager (eim). The CLI moved from the archived
