@@ -88,15 +88,12 @@ static heatlog_in_t in_demand(void)
 
 // A reader of the protobuf reply as a client has it, from heatlog.proto alone: each column of a block is the change
 // from the sample before, less the interval for t, and a 0 is followed by how many more samples have none
+// (the columns as HEATLOG_COLUMNS has them, which test_proto checks against heatlog.proto)
 #define C(name) {#name, offsetof(heatlog_sample_t, name), sizeof(((heatlog_sample_t *)0)->name)}
 static const struct {
     const char *name;
     size_t off, size;
-} column[HEATLOG_FIELDS] = {
-    C(t),      C(room),    C(outdoor), C(heatw),     C(power),    C(smoothed), C(liquid),   C(comp),    C(fan),
-    C(intake), C(heatout), C(target),  C(effective), C(setpoint), C(demand),   C(integral), C(deficit), C(heattarget),
-    C(scale),  C(kp),      C(ti),      C(state),     C(sub),      C(fanset),   C(quiet),
-};
+} column[HEATLOG_FIELDS] = {HEATLOG_COLUMNS(C)};
 #undef C
 
 typedef struct {
@@ -944,8 +941,30 @@ static void test_reply(void)
            replies, packs, evictions, gaps, refreshes);
 }
 
+// The columns are those of heatlog.proto, as its Block numbers them from field 3 on
+static void test_proto(void)
+{
+    char path[512], text[16384];
+    const char *slash = strrchr(__FILE__, '/'); // As make -C ESP test builds and runs it, or pbtest.py
+    snprintf(path, sizeof(path), "%.*s/../heatlog.proto", slash ? (int)(slash - __FILE__) : 1, slash ? __FILE__ : ".");
+    FILE *f = fopen(path, "r");
+    size_t len = f ? fread(text, 1, sizeof(text) - 1, f) : 0;
+    if (f)
+        fclose(f);
+    text[len] = 0;
+    const char *p = strstr(text, "message Block");
+    CHECK("proto: heatlog.proto read", p);
+    int n = 0, ok = 1, num;
+    char name[32];
+    for (; p && (p = strstr(p, "repeated uint32 ")); p++, n++)
+        ok &= sscanf(p, "repeated uint32 %31s = %d;", name, &num) == 2 && n < HEATLOG_FIELDS &&
+              !strcmp(name, column[n].name) && num == n + 3;
+    CHECK("proto: the columns as heatlog.proto numbers them", ok && n == HEATLOG_FIELDS);
+}
+
 int main(void)
 {
+    test_proto();
     test_reply();
     test_heatout();
     test_read();

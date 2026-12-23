@@ -248,8 +248,8 @@ follows the repo's rules (worktree, failing test first, PR, no merge without app
   `SETTING_ENV` in `sim.py`, update the sizes, then rerun `compare` to see that nothing else moved.
 - **New columns in the log, or renamed ones:** `scripts/heatlog.py` loads whatever columns exist; add the
   scaling or an alias there, and use the column in `report.py` where it helps. A new column of the log is also a new
-  field of `Block` in `ESP/main/heatlog.proto`: add it to `COLUMNS` and `JSON_COLUMNS` in `scripts/graphpb.py`, and
-  make `scripts/heatlog_pb2.py` again with the command at the top of `graphpb.py`.
+  field of `Block` in `ESP/main/heatlog.proto`: add it to `COLUMNS` in `scripts/graphpb.py` (the selftest checks it
+  against `heatlog.proto`), and make `scripts/heatlog_pb2.py` again with the command at the top of `graphpb.py`.
 - **The books check fails after a firmware change:** the deficit rule changed; update `books()` and `step_rows()`
   in `report.py` from `heatctl.c`, and note it in `references/method.md`.
 - **FMI's replies change, or a station closes:** `weather.py locate` again picks the nearest stations still in

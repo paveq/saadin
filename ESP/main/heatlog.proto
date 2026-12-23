@@ -34,7 +34,7 @@ message HeatLog {
 message Block {
   uint32 seq = 1; // Number of its first sample
   uint32 n = 2;   // Samples in it
-  // A column for each field of heatlog_sample_t, in the order of field[] in heatlog.c
+  // A column for each field of heatlog_sample_t, in the order of HEATLOG_COLUMNS in heatlog.h
   repeated uint32 t = 3;
   repeated uint32 room = 4;
   repeated uint32 outdoor = 5;

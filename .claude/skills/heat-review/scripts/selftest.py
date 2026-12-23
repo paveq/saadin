@@ -12,6 +12,7 @@ import io
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -309,22 +310,12 @@ def test_nearest_station(d):
     assert s["fmisid"] == 1 and 10 < s["km"] < 12, s
 
 
-def pack(values, step=0):
-    """A column as the device packs it: each value the change from the one before less step, zigzag; a 0 and how many
-    more for values that go on by step only"""
-    out, prev, i = [], 0, 0
-    while i < len(values):
-        d = (values[i] - prev - step) & 0xFFFFFFFF
-        prev, i = values[i], i + 1
-        if d:
-            d -= (d >> 31) << 32
-            out.append(((d << 1) ^ (d >> 31)) & 0xFFFFFFFF)
-            continue
-        run = 0
-        while i < len(values) and values[i] == (prev + step) & 0xFFFFFFFF:
-            prev, i, run = values[i], i + 1, run + 1
-        out += [0, run]
-    return out
+def test_graph_pb_columns_are_those_of_heatlog_proto(d):
+    """graphpb.py's columns are those of heatlog.proto, as its Block numbers them from field 3 on"""
+    with open(os.path.join(HERE, "..", "..", "..", "..", "ESP", "main", "heatlog.proto")) as f:
+        block = f.read().split("message Block", 1)[1]
+    got = re.findall(r"repeated uint32 (\w+) = (\d+);", block)
+    assert got == [(c, str(3 + j)) for j, c in enumerate(graphpb.COLUMNS)], got
 
 
 def test_graph_pb_columns_are_unpacked(d):
@@ -342,7 +333,7 @@ def test_graph_pb_columns_are_unpacked(d):
         except ValueError:
             pass
     rnd = [((i * 7919) % 13 - 6) & 0xFFFFFFFF if i % 40 < 20 else 3 for i in range(300)]
-    assert graphpb.unrun(pack(rnd), 300) == rnd
+    assert graphpb.unrun(graphpb.pack(rnd), 300) == rnd
 
 
 def test_graph_pb_blocks_read_as_graph_json(d):
@@ -351,8 +342,8 @@ def test_graph_pb_blocks_read_as_graph_json(d):
 
     def block(seq, n):
         t = [100 + 15 * (seq + i) for i in range(n)]
-        cols = {c: pack([0x8000 if (seq + i) % 3 else seq + i for i in range(n)]) for c in graphpb.COLUMNS}
-        cols.update(t=pack(t, 15), fanset=pack([255] * n), state=pack([3] * n))
+        cols = {c: graphpb.pack([0x8000 if (seq + i) % 3 else seq + i for i in range(n)]) for c in graphpb.COLUMNS}
+        cols.update(t=graphpb.pack(t, 15), fanset=graphpb.pack([255] * n), state=graphpb.pack([3] * n))
         return seq, n, cols
 
     got = graphpb.to_json(head, [block(8, 4), block(12, 4), block(14, 2), block(16, 3)])
@@ -360,7 +351,7 @@ def test_graph_pb_blocks_read_as_graph_json(d):
     assert got["room"][:4] == [None, 9, None, None] and len(got["room"]) == 11, got["room"]
     assert got["fanset"] == [None] * 11 and got["state"] == [3] * 11 and got["subs"] == [""]
     assert list(got)[:6] == ["interval", "table", "boot", "begin", "seq", "ago"] and set(got) == set(
-        list(got)[:6] + list(graphpb.JSON_COLUMNS) + ["states", "subs"])
+        list(got)[:6] + list(graphpb.COLUMNS[1:]) + ["states", "subs"])
     got = graphpb.to_json(head, [block(0, 4), block(8, 4)])  # Block 4 went from the device while it sent
     assert got["seq"] == 8 and len(got["ago"]) == 4, got
     got = graphpb.to_json(head, [])
@@ -370,8 +361,8 @@ def test_graph_pb_blocks_read_as_graph_json(d):
 def test_graph_pb_sample_later_than_now_is_a_small_negative_age(d):
     """The device sends no sample later than the reply's now; a reply that did shows it as such, not 136 years ago"""
     head = {"interval": 15, "table": "", "boot": 7, "begin": 0, "now": 1000, "states": ["off"], "subs": [""]}
-    cols = {c: pack([0]) for c in graphpb.COLUMNS}
-    cols["t"] = pack([1003], 15)
+    cols = {c: graphpb.pack([0]) for c in graphpb.COLUMNS}
+    cols["t"] = graphpb.pack([1003], 15)
     ago = graphpb.to_json(head, [(0, 1, cols)])["ago"]
     assert ago == [-3], ago
 

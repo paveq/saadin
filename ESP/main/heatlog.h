@@ -69,6 +69,13 @@ typedef struct { // One sample, temperatures in 0.01 °C, HEATLOG_NONE if not kn
 
 #define HEATLOG_FIELDS 25 // t and the 24 values of a sample
 
+// The fields of a sample in the order of the columns of a Block of heatlog.proto, from its field 3 on: X(name) for
+// each, between commas. test/heatlog_test.c checks them against heatlog.proto.
+#define HEATLOG_COLUMNS(X)                                                                                         \
+    X(t), X(room), X(outdoor), X(heatw), X(power), X(smoothed), X(liquid), X(comp), X(fan), X(intake), X(heatout), \
+        X(target), X(effective), X(setpoint), X(demand), X(integral), X(deficit), X(heattarget), X(scale), X(kp),  \
+        X(ti), X(state), X(sub), X(fanset), X(quiet)
+
 typedef struct {  // A block of samples, packed
     uint32_t off; // Where it is in the packed bytes
     uint32_t len;

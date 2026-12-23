@@ -22,6 +22,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.dont_write_bytecode = True
 import preview  # noqa: E402
 
+sys.path.insert(0, os.path.join(preview.ROOT, ".claude", "skills", "heat-review", "scripts"))  # The skill's graphpb.py
+import graphpb  # noqa: E402
+
 failed = passed = 0
 
 
@@ -162,39 +165,12 @@ dev.shutdown()
 
 
 # ---- --pull: the device's log saved in graph-logs/ as the heat-review skill's pull.py saves it ----
-COLUMNS = ("t", "room", "outdoor", "heatw", "power", "smoothed", "liquid", "comp", "fan", "intake", "heatout", "target",
-           "effective", "setpoint", "demand", "integral", "deficit", "heattarget", "scale", "kp", "ti", "state", "sub",
-           "fanset", "quiet")
-
-
 def pb(log, now=5000):
-    """A reply of /graph.pb as heatlog.c writes it, for a log as /graph.json gives it: one block, each value packed as
-    its change from the one before"""
-    def var(v):
-        out = bytearray()
-        while v >= 128:
-            out.append(v & 127 | 128)
-            v >>= 7
-        return bytes(out + bytes([v]))
-
-    def field(num, v):
-        return var(num << 3) + var(v) if isinstance(v, int) else var(num << 3 | 2) + var(len(v)) + v
-
-    def column(c, j):
-        vals = [now - a for a in log["ago"]] if c == "t" else log.get(c) or [None] * len(log["ago"])
-        vals = [(-32768 if j < 21 else 255) if v is None else v for v in vals]
-        items, prev = [], 0
-        for v in vals:
-            d = (v - prev - (15 if c == "t" else 0)) & 0xFFFFFFFF
-            prev = v
-            d -= (d >> 31) << 32
-            items += [((d << 1) ^ (d >> 31)) & 0xFFFFFFFF] if d else [0, 0]
-        return field(3 + j, b"".join(var(z) for z in items))
-    out = field(1, 1) + field(2, 15) + field(3, log["table"].encode()) + var(37) + (7).to_bytes(4, "little")
-    out += field(5, log["begin"]) + field(6, now)
-    out += b"".join(field(7, x.encode()) for x in log["states"]) + b"".join(field(8, x.encode()) for x in log["subs"])
-    block = field(1, log["seq"]) + field(2, len(log["ago"])) + b"".join(column(c, j) for j, c in enumerate(COLUMNS))
-    return out + field(9, block)
+    """A reply of /graph.pb as heatlog.c writes it, for a log as /graph.json gives it: one block"""
+    n = len(log["ago"])
+    cols = {c: log.get(c) or [None] * n for c in graphpb.COLUMNS[1:]}
+    cols["t"] = [now - a for a in log["ago"]]
+    return graphpb.encode(dict(log, now=now), [(log["seq"], n, cols)])
 
 
 log = made_up()

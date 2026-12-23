@@ -17,40 +17,15 @@ static int16_t scaled(float v, float scale)
     return (int16_t)r;
 }
 
-// The fields of a sample, in the order they are packed. Packed, a field is the change of its value from the sample
-// before (from 0 for the first), less step, as a zigzag varint; a change of nothing is a 0 and then a varint, how many
-// more samples have none. So a packed field is a protobuf packed repeated uint32 as it is (see heatlog.proto). A block
-// is the length of each packed field, as varints, and then the fields.
-#define F(name, step) {offsetof(heatlog_sample_t, name), sizeof(((heatlog_sample_t *)0)->name), step}
+// The fields of a sample, in the order they are packed, HEATLOG_COLUMNS. Packed, a field is the change of its value
+// from the sample before (from 0 for the first), less step, as a zigzag varint; a change of nothing is a 0 and then a
+// varint, how many more samples have none. step is the interval for t, the first, which goes on by it, and 0 for the
+// rest. So a packed field is a protobuf packed repeated uint32 as it is (see heatlog.proto). A block is the length of
+// each packed field, as varints, and then the fields.
+#define F(name) {offsetof(heatlog_sample_t, name), sizeof(((heatlog_sample_t *)0)->name)}
 static const struct {
-    uint8_t off, size, step;
-} field[HEATLOG_FIELDS] = {
-    F(t, HEATLOG_INTERVAL), // The time goes on by the interval
-    F(room, 0),
-    F(outdoor, 0),
-    F(heatw, 0),
-    F(power, 0),
-    F(smoothed, 0),
-    F(liquid, 0),
-    F(comp, 0),
-    F(fan, 0),
-    F(intake, 0),
-    F(heatout, 0),
-    F(target, 0),
-    F(effective, 0),
-    F(setpoint, 0),
-    F(demand, 0),
-    F(integral, 0),
-    F(deficit, 0),
-    F(heattarget, 0),
-    F(scale, 0),
-    F(kp, 0),
-    F(ti, 0),
-    F(state, 0),
-    F(sub, 0),
-    F(fanset, 0),
-    F(quiet, 0),
-};
+    uint8_t off, size;
+} field[HEATLOG_FIELDS] = {HEATLOG_COLUMNS(F)};
 #undef F
 
 static uint32_t load(const heatlog_sample_t *s, int f)
@@ -85,17 +60,17 @@ static uint32_t get(const uint8_t **p)
 
 static uint32_t pack_field(const heatlog_sample_t *s, uint32_t n, int f, uint8_t *o)
 { // Field f of n samples packed at o, or only how long that is if o is NULL
-    uint32_t len = 0, prev = 0, i = 0;
+    uint32_t len = 0, prev = 0, i = 0, step = f ? 0 : HEATLOG_INTERVAL;
     while (i < n) {
-        uint32_t v = load(&s[i++], f), d = v - prev - field[f].step;
+        uint32_t v = load(&s[i++], f), d = v - prev - step;
         prev = v;
         if (d) {
             len += put(o ? o + len : NULL, (d << 1) ^ (uint32_t)((int32_t)d >> 31));
             continue;
         }
         uint32_t run = 0; // More samples with no change
-        while (i < n && load(&s[i], f) == prev + field[f].step) {
-            prev += field[f].step;
+        while (i < n && load(&s[i], f) == prev + step) {
+            prev += step;
             run++;
             i++;
         }

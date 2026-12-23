@@ -940,38 +940,10 @@ const NONE = -32768,
     NONE8 = 255;
 const STATES = ['off', 'idle', 'demand', 'cold', 'nosensor'],
     SUBS = ['', 'defrost', 'hold', 'rest'];
-// The columns of a Block in heatlog.proto, from field 3 on: t, 20 int16, 4 uint8
-const PB = [
-    't',
-    'room',
-    'outdoor',
-    'heatw',
-    'power',
-    'smoothed',
-    'liquid',
-    'comp',
-    'fan',
-    'intake',
-    'heatout',
-    'target',
-    'effective',
-    'setpoint',
-    'demand',
-    'integral',
-    'deficit',
-    'heattarget',
-    'scale',
-    'kp',
-    'ti',
-    'state',
-    'sub',
-    'fanset',
-    'quiet'
-];
 // The value of column c in sample number s: a value that changes, one that stays for hundreds of samples, values not
 // known, and the ends of int16
 function val(c, s) {
-    const j = PB.indexOf(c);
+    const j = G.COLUMNS.indexOf(c);
     if (c == 't') return 1000 + 15 * s + (s >= 50 ? 2 : 0);
     if (c == 'room') return 2000 + (s % 13);
     if (c == 'outdoor') return -500;
@@ -1029,7 +1001,7 @@ function encode(head, blocks, extra) {
         w.uint32(74).fork();
         w.uint32(8).uint32(b.seq);
         w.uint32(16).uint32(b.n);
-        PB.forEach((c, j) => {
+        G.COLUMNS.forEach((c, j) => {
             const v = [];
             for (let s = b.seq; s < b.seq + b.n; s++) v.push(val(c, s));
             const items = b.col && b.col[c] ? b.col[c](packed(v, j ? 0 : 15)) : packed(v, j ? 0 : 15);
@@ -1046,7 +1018,7 @@ function encode(head, blocks, extra) {
 function holds(d, seq, n) {
     // Whether the log d holds samples seq to seq + n - 1 as val() made them, and nothing more
     if (d.seq != seq || d.n != n) return false;
-    return PB.every(c => {
+    return G.COLUMNS.every(c => {
         if (d[c].length != n) return false;
         for (let i = 0; i < n; i++)
             if (d[c][i] != (c == 't' ? val(c, seq + i) >>> 0 : val(c, seq + i))) return false;
@@ -1223,7 +1195,6 @@ function fails(f) {
         block = proto.slice(proto.indexOf('message Block'));
     const cols = Array.from(block.matchAll(/repeated uint32 (\w+) = (\d+);/g), m => m[1] + '=' + m[2]);
     check('columns as heatlog.proto numbers them', cols.join() == G.COLUMNS.map((c, j) => c + '=' + (3 + j)).join());
-    check('the test writes them so too', PB.join() == G.COLUMNS.join());
     check('seq and n first', /uint32 seq = 1;/.test(block) && /uint32 n = 2;/.test(block));
 }
 
