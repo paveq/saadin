@@ -1,4 +1,4 @@
-// Saadin heating graph page (/graph), drawn with d3 from /graph.json, see Manuals/Heating.md
+// Saadin heating graph page (/graph), drawn with d3 from /graph.pb, see Manuals/Heating.md
 // Served after d3 and protobuf.js in /graph.js (see CMakeLists.txt). The first part works out what to draw. It uses no
 // page and no d3, so it also runs as a host test under node (see test/graph_test.js).
 var Graph = (function () {
@@ -27,6 +27,38 @@ var Graph = (function () {
         'fanset',
         'quiet'
     ];
+    // The columns of a Block of /graph.pb, by field number from 3 on as heatlog.proto has them: t (uint32), 20 values
+    // that are int16 in the log, then 4 that are uint8
+    var COLUMNS = [
+        't',
+        'room',
+        'outdoor',
+        'heatw',
+        'power',
+        'smoothed',
+        'liquid',
+        'comp',
+        'fan',
+        'intake',
+        'heatout',
+        'target',
+        'effective',
+        'setpoint',
+        'demand',
+        'integral',
+        'deficit',
+        'heattarget',
+        'scale',
+        'kp',
+        'ti',
+        'state',
+        'sub',
+        'fanset',
+        'quiet'
+    ];
+    var NONE = -32768, // An int16 value not known
+        NONE8 = 255; // fanset or quiet not known
+    var pb = typeof protobuf != 'undefined' ? protobuf : require('./protobuf.min.js'); // Served before this, or node
     var SHADED = { defrost: 1, hold: 1, rest: 1, idle: 1, nosensor: 1 }; // Sub-states, then states
     var FAN = ['auto', '1', '2', '3', '4', '5', 'quiet']; // The fan setting by its number
 
@@ -55,6 +87,134 @@ var Graph = (function () {
         var h = (sorted.length - 1) * p,
             i = Math.floor(h);
         return i + 1 < sorted.length ? sorted[i] + (sorted[i + 1] - sorted[i]) * (h - i) : sorted[i];
+    }
+
+    function column(j, n) {
+        // Column j of COLUMNS for n samples, as the log holds it
+        return j ? new (j < 21 ? Int16Array : Uint8Array)(n) : new Uint32Array(n);
+    }
+
+    function unpack(r, end, out, at, skip, n, step) {
+        // The n samples of a column of a block, read from r up to end, to out from at on but for the first skip. Each
+        // item not 0 is a zigzag change from the value before (from 0), plus step; a 0 and k are 1 + k samples that each
+        // go on by step. 32 bits, wrapping, and out takes the low bits.
+        var prev = 0,
+            i = 0,
+            z,
+            run;
+        while (r.pos < end) {
+            z = r.uint32();
+            run = 1;
+            if (z) prev = (prev + ((z >>> 1) ^ -(z & 1))) | 0;
+            else run += r.uint32();
+            if (i + run > n) throw new Error('a column of more samples than its block');
+            for (; run--; i++) {
+                prev = (prev + step) | 0;
+                if (i >= skip) out[at + i - skip] = prev;
+            }
+        }
+        if (r.pos != end || i != n) throw new Error('a column of ' + i + ' samples in a block of ' + n);
+    }
+
+    function decode(buf, at) {
+        // /graph.pb's bytes (ArrayBuffer or Uint8Array, not gzipped), read at time at (ms), as the log held: the head,
+        // seq (the number of its first sample), n samples, each column a typed array of COLUMNS in the units of the
+        // device's log, and epoch, so that sample i ended at epoch + t[i] * 1000 ms. As graphpb.py reads it: a block
+        // that starts before the end of the one before gives only its samples after that, and at a gap, where blocks
+        // went from the device while it sent, all before it is left out. A field it does not know is skipped, so a newer
+        // firmware can add one. Anything else not as heatlog.proto has it throws, a reply cut short among them.
+        var r = pb.Reader.create(buf instanceof Uint8Array ? buf : new Uint8Array(buf)),
+            d = { version: 0, interval: 0, table: '', boot: 0, begin: 0, now: 0, states: [], subs: [] },
+            blocks = [],
+            seq = null,
+            n = 0,
+            tag,
+            len;
+        function skip() {
+            r.skipType(tag & 7, 0, tag >>> 3);
+        }
+        while (r.pos < r.len) {
+            tag = r.uint32(); // Field number and wire type: one of another type is one it does not know
+            if (tag == 8) d.version = r.uint32();
+            else if (tag == 16) d.interval = r.uint32();
+            else if (tag == 26) d.table = r.string();
+            else if (tag == 37) d.boot = r.fixed32();
+            else if (tag == 40) d.begin = r.uint32();
+            else if (tag == 48) d.now = r.uint32();
+            else if (tag == 58) d.states.push(r.string());
+            else if (tag == 66) d.subs.push(r.string());
+            else if (tag == 74) {
+                len = r.uint32();
+                blocks.push({ pos: r.pos, end: r.pos + len, seq: 0, n: 0 });
+                r.skip(len);
+            } else skip();
+        }
+        if (d.version != 1 || !d.interval) throw new Error('heat log version ' + d.version + ', this reads 1');
+        var keep = [];
+        blocks.forEach(function (b) {
+            // Which blocks are kept, from which of their samples, and where those go
+            r.pos = b.pos;
+            while (r.pos < b.end) {
+                tag = r.uint32();
+                if (tag == 8) b.seq = r.uint32();
+                else if (tag == 16) b.n = r.uint32();
+                else skip();
+            }
+            if (r.pos != b.end) throw new Error('a block longer than it says');
+            if (keep.length && b.seq > seq + n) keep = []; // A gap
+            if (!keep.length) {
+                seq = b.seq;
+                n = 0;
+            }
+            b.skip = seq + n - b.seq;
+            b.at = n;
+            n += Math.max(0, b.n - b.skip);
+            keep.push(b);
+        });
+        COLUMNS.forEach(function (c, j) {
+            d[c] = column(j, n);
+        });
+        keep.forEach(function (b) {
+            var seen = 0,
+                j;
+            r.pos = b.pos;
+            while (r.pos < b.end) {
+                tag = r.uint32();
+                j = (tag >>> 3) - 3;
+                if ((tag & 7) != 2 || j < 0 || j >= COLUMNS.length) {
+                    skip();
+                    continue;
+                }
+                if (seen & (1 << j)) throw new Error('column ' + COLUMNS[j] + ' twice in a block');
+                seen |= 1 << j;
+                len = r.uint32();
+                if (r.pos + len > b.end) throw new Error('a column longer than its block');
+                unpack(r, r.pos + len, d[COLUMNS[j]], b.at, b.skip, b.n, j ? 0 : d.interval);
+            }
+            if (b.n && seen != (1 << COLUMNS.length) - 1) throw new Error('a block with a column left out');
+        });
+        d.seq = seq == null ? d.begin : seq;
+        d.n = n;
+        d.epoch = at - d.now * 1000;
+        return d;
+    }
+
+    function legacy(d, from) {
+        // For now, until the page holds the log as decode() gives it: the log as /graph.json gave it, from sample number
+        // from on (from the first held if from is left out)
+        var skip = Math.min(d.n, Math.max(0, (from || 0) - d.seq)),
+            o = { interval: d.interval, table: d.table, boot: d.boot, begin: d.begin, seq: d.seq + skip, ago: [] },
+            i;
+        for (i = skip; i < d.n; i++) o.ago.push((d.now - d.t[i]) >>> 0);
+        COLUMNS.forEach(function (c, j) {
+            if (!j) return;
+            o[c] = [];
+            for (i = skip; i < d.n; i++)
+                o[c].push(d[c][i] == (j < 21 ? NONE : j >= 23 ? NONE8 : null) ? null : d[c][i]);
+        });
+        o.states = d.states;
+        o.subs = d.subs;
+        return o;
     }
 
     function merge(d, at, e, at2, span) {
@@ -606,7 +766,10 @@ var Graph = (function () {
     }
 
     return {
+        COLUMNS: COLUMNS,
         FAN: FAN,
+        decode: decode,
+        legacy: legacy,
         merge: merge,
         prep: prep,
         levelPower: levelPower,
@@ -2105,13 +2268,19 @@ if (typeof document != 'undefined' && typeof d3 != 'undefined')
                 want = SP ? Math.max(SP, LOAD) : 0,
                 next = D && (whole() || (want && want <= LS)) ? D.seq + D.ago.length : null;
             clearTimeout(rfT);
-            fetch('/graph.json' + (next != null ? '?since=' + next : want ? '?span=' + want : ''))
+            fetch('/graph.pb' + (next != null ? '?since=' + next : want ? '?span=' + want : ''))
                 .then(function (r) {
-                    return r.json();
+                    if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
+                    return r.arrayBuffer();
                 })
-                .then(function (d) {
-                    var at = Date.now();
+                .then(function (buf) {
+                    var at = Date.now(),
+                        u8 = new Uint8Array(buf),
+                        d;
                     if (saved || id != ldN) return;
+                    // JSON from a saved log (preview.py), else protobuf; for now as /graph.json gave it
+                    if (u8[0] == 123) d = JSON.parse(new TextDecoder().decode(u8));
+                    else d = Graph.legacy(Graph.decode(u8, at), next);
                     if (next == null) {
                         LS = want;
                         M = null; // Show the range chosen

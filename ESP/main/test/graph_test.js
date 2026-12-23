@@ -712,5 +712,294 @@ function log(n, f, table) {
     check('slope: none without hours', G.integralSlope([], 3) == null);
 }
 
+// ---- /graph.pb ----
+const fs = require('fs'),
+    path = require('path'),
+    pb = require('../protobuf.min.js');
+const NONE = -32768,
+    NONE8 = 255;
+const STATES = ['off', 'idle', 'demand', 'cold', 'nosensor'],
+    SUBS = ['', 'defrost', 'hold', 'rest'];
+// The columns of a Block in heatlog.proto, from field 3 on: t, 20 int16, 4 uint8
+const PB = [
+    't',
+    'room',
+    'outdoor',
+    'heatw',
+    'power',
+    'smoothed',
+    'liquid',
+    'comp',
+    'fan',
+    'intake',
+    'heatout',
+    'target',
+    'effective',
+    'setpoint',
+    'demand',
+    'integral',
+    'deficit',
+    'heattarget',
+    'scale',
+    'kp',
+    'ti',
+    'state',
+    'sub',
+    'fanset',
+    'quiet'
+];
+// The value of column c in sample number s: a value that changes, one that stays for hundreds of samples, values not
+// known, and the ends of int16
+function val(c, s) {
+    const j = PB.indexOf(c);
+    if (c == 't') return 1000 + 15 * s + (s >= 50 ? 2 : 0);
+    if (c == 'room') return 2000 + (s % 13);
+    if (c == 'outdoor') return -500;
+    if (c == 'heatw') return s % 4 ? 1000 + s : NONE;
+    if (c == 'ti') return s % 2 ? 32767 : -32767;
+    if (c == 'state') return s % 5;
+    if (c == 'sub') return s % 4;
+    if (c == 'fanset') return s % 8 == 7 ? NONE8 : s % 7;
+    if (c == 'quiet') return s % 3 == 2 ? NONE8 : s % 2;
+    return s % 50 < 20 ? NONE : j * 10;
+}
+function packed(v, step) {
+    // A column as heatlog.c packs it: each value the change from the one before (from 0) less step, zigzag, and a 0
+    // and how many more for a value that goes on by step only
+    const items = [];
+    let prev = 0,
+        i = 0;
+    while (i < v.length) {
+        const w = v[i++] >>> 0,
+            d = (w - prev - step) | 0;
+        prev = w;
+        if (d) {
+            items.push(((d << 1) ^ (d >> 31)) >>> 0);
+            continue;
+        }
+        let run = 0;
+        while (i < v.length && v[i] >>> 0 == (prev + step) >>> 0) {
+            prev = (prev + step) >>> 0;
+            run++;
+            i++;
+        }
+        items.push(0, run);
+    }
+    return items;
+}
+// A block of n samples from number seq, each column as heatlog.c packs it. o.col changes the items of a column,
+// o.extra(w) writes more fields after the columns
+function blk(seq, n, o) {
+    return Object.assign({ seq: seq, n: n }, o || {});
+}
+function encode(head, blocks, extra) {
+    // A reply as heatlog.c writes it: the head, then each block. extra(w) writes more fields after the head
+    const w = pb.Writer.create(),
+        h = Object.assign({ version: 1, interval: 15, table: TABLE, boot: 0xc0ffee42, begin: 100, now: 99999 }, head);
+    w.uint32(8).uint32(h.version);
+    w.uint32(16).uint32(h.interval);
+    w.uint32(26).string(h.table);
+    w.uint32(37).fixed32(h.boot);
+    w.uint32(40).uint32(h.begin);
+    w.uint32(48).uint32(h.now);
+    STATES.forEach(s => w.uint32(58).string(s));
+    SUBS.forEach(s => w.uint32(66).string(s));
+    if (extra) extra(w);
+    blocks.forEach(b => {
+        w.uint32(74).fork();
+        w.uint32(8).uint32(b.seq);
+        w.uint32(16).uint32(b.n);
+        PB.forEach((c, j) => {
+            const v = [];
+            for (let s = b.seq; s < b.seq + b.n; s++) v.push(val(c, s));
+            const items = b.col && b.col[c] ? b.col[c](packed(v, j ? 0 : 15)) : packed(v, j ? 0 : 15);
+            if (!items) return; // Left out
+            w.uint32(((3 + j) << 3) | 2).fork();
+            items.forEach(z => w.uint32(z));
+            w.ldelim();
+        });
+        if (b.extra) b.extra(w);
+        w.ldelim();
+    });
+    return w.finish();
+}
+function holds(d, seq, n) {
+    // Whether the log d holds samples seq to seq + n - 1 as val() made them, and nothing more
+    if (d.seq != seq || d.n != n) return false;
+    return PB.every(c => {
+        if (d[c].length != n) return false;
+        for (let i = 0; i < n; i++)
+            if (d[c][i] != (c == 't' ? val(c, seq + i) >>> 0 : val(c, seq + i))) return false;
+        return true;
+    });
+}
+function fails(f) {
+    try {
+        f();
+        return false;
+    } catch (e) {
+        return e instanceof Error;
+    }
+}
+
+// The reply read into the log held
+{
+    const two = G.decode(encode({}, [blk(100, 240), blk(340, 240)]), AT);
+    check(
+        'decode: the head',
+        two.interval == 15 &&
+            two.table == TABLE &&
+            two.boot == 0xc0ffee42 &&
+            two.begin == 100 &&
+            two.now == 99999 &&
+            two.states.join() == STATES.join() &&
+            two.subs.join() == SUBS.join()
+    );
+    check('decode: full blocks, joined', holds(two, 100, 480));
+    check(
+        'decode: typed columns',
+        two.t instanceof Uint32Array &&
+            two.room instanceof Int16Array &&
+            two.ti instanceof Int16Array &&
+            two.state instanceof Uint8Array &&
+            two.quiet instanceof Uint8Array
+    );
+    check('decode: not known as the log has it', two.heatw[0] == NONE && two.fanset[3] == NONE8 && two.quiet[1] == NONE8);
+    check('decode: the ends of int16', two.ti[0] == -32767 && two.ti[1] == 32767);
+    check('decode: a sample was now - t before it arrived', two.epoch == AT - 99999000);
+    const part = G.decode(encode({}, [blk(100, 240), blk(340, 7)]), AT);
+    check('decode: a partial last block', holds(part, 100, 247));
+    // The reply to since=345 starts at the start of the block that holds sample 345
+    const since = G.decode(encode({}, [blk(340, 7)]), AT);
+    check('decode: a reply that starts before the first sample asked for keeps it all', holds(since, 340, 7));
+    const from = G.legacy(since, 345);
+    check('since: from the sample asked for', from.seq == 345 && from.room.length == 2 && from.room[0] == val('room', 345));
+    const gap = G.decode(encode({}, [blk(100, 240), blk(580, 240), blk(820, 3)]), AT);
+    check('decode: at a gap between blocks, all before it is left out', holds(gap, 580, 243));
+    const over = G.decode(encode({}, [blk(100, 240), blk(300, 240)]), AT);
+    check('decode: a block that starts before the end of the one before gives the rest', holds(over, 100, 440));
+    const none = G.decode(encode({ begin: 5000 }, []), AT);
+    check('decode: no blocks', none.n == 0 && none.seq == 5000 && none.room.length == 0 && none.t.length == 0);
+}
+
+// Runs: a value that stays for more than 127 samples has a run of two bytes
+{
+    const items = packed(
+        Array.from({ length: 240 }, (_, i) => val('outdoor', i)),
+        0
+    );
+    check('a run longer than 127 is in the reply', items.length == 3 && items[2] == 238);
+    const d = G.decode(encode({}, [blk(0, 240)]), AT);
+    check('decode: a run longer than 127', d.outdoor.every(v => v == -500) && holds(d, 0, 240));
+}
+
+// What a newer firmware may add is skipped
+{
+    const more = encode(
+        {},
+        [
+            blk(100, 30, {
+                extra: w => {
+                    w.uint32((40 << 3) | 2).fork();
+                    [1, 2, 300].forEach(z => w.uint32(z));
+                    w.ldelim();
+                    w.uint32(41 << 3).uint32(7);
+                }
+            })
+        ],
+        w => {
+            w.uint32(15 << 3).uint32(12345);
+            w.uint32((16 << 3) | 2).string('later');
+            w.uint32((17 << 3) | 1).fixed64(1);
+            w.uint32((18 << 3) | 5).fixed32(1);
+        }
+    );
+    const d = G.decode(more, AT);
+    check('decode: fields it does not know are skipped', holds(d, 100, 30) && d.table == TABLE);
+}
+
+// A reply that is not as heatlog.proto has it fails, and does not hang
+{
+    const good = encode({}, [blk(100, 240), blk(340, 10)]);
+    let ok = true;
+    for (let len = 0; len < good.length; len++) {
+        // Cut short anywhere: it fails, or it is the head and the whole blocks before the cut
+        let d = null;
+        try {
+            d = G.decode(good.subarray(0, len), AT);
+        } catch (e) {
+            if (!(e instanceof Error)) ok = false;
+            continue;
+        }
+        if (!(d.n == 0 || holds(d, 100, 240))) ok = false;
+    }
+    check('decode: a reply cut short fails, or is the whole blocks before the cut', ok);
+    check('decode: cut in the last block', fails(() => G.decode(good.subarray(0, good.length - 3), AT)));
+    check('decode: another version', fails(() => G.decode(encode({ version: 2 }, [blk(100, 2)]), AT)));
+    check(
+        'decode: a column of more samples than its block',
+        fails(() => G.decode(encode({}, [blk(100, 5, { col: { room: z => z.concat([2]) } })]), AT))
+    );
+    check(
+        'decode: a column of fewer',
+        fails(() => G.decode(encode({}, [blk(100, 5, { col: { kp: z => z.slice(0, -2) } })]), AT))
+    );
+    check(
+        'decode: a run past the end of its block, however long',
+        fails(() => G.decode(encode({}, [blk(100, 5, { col: { power: () => [0, 0xffffffff] } })]), AT))
+    );
+    check(
+        'decode: a column left out',
+        fails(() => G.decode(encode({}, [blk(100, 5, { col: { sub: () => null } })]), AT))
+    );
+    check(
+        'decode: a run with no length',
+        fails(() => G.decode(encode({}, [blk(100, 1, { col: { fan: () => [0] } })]), AT))
+    );
+    check(
+        'decode: a column twice in a block',
+        fails(() =>
+            G.decode(
+                encode({}, [
+                    blk(100, 1, {
+                        extra: w => {
+                            w.uint32((22 << 3) | 2).fork();
+                            w.uint32(4);
+                            w.ldelim();
+                        }
+                    })
+                ]),
+                AT
+            )
+        )
+    );
+    check('decode: not a reply at all', fails(() => G.decode(new TextEncoder().encode('<html>404</html>'), AT)));
+}
+
+// The page's columns are those of heatlog.proto
+{
+    const proto = fs.readFileSync(path.join(__dirname, '..', 'heatlog.proto'), 'utf8'),
+        block = proto.slice(proto.indexOf('message Block'));
+    const cols = Array.from(block.matchAll(/repeated uint32 (\w+) = (\d+);/g), m => m[1] + '=' + m[2]);
+    check('columns as heatlog.proto numbers them', cols.join() == G.COLUMNS.map((c, j) => c + '=' + (3 + j)).join());
+    check('the test writes them so too', PB.join() == G.COLUMNS.join());
+    check('seq and n first', /uint32 seq = 1;/.test(block) && /uint32 n = 2;/.test(block));
+}
+
+// The reply of heatlog.c's own encoder, and what /graph.json gave for the same samples: make -C ESP test has
+// heatlog_test write both to HEATLOG_PB_OUT
+{
+    const dir = process.env.HEATLOG_PB_OUT;
+    if (!dir) console.log('Skipped the reply of heatlog.c: HEATLOG_PB_OUT is not set (make -C ESP test sets it)');
+    else {
+        const body = fs.readFileSync(path.join(dir, 'reply.pb')),
+            want = JSON.parse(fs.readFileSync(path.join(dir, 'reply.json'), 'utf8'));
+        const got = G.legacy(G.decode(new Uint8Array(body), AT));
+        const bad = Object.keys(want).filter(k => JSON.stringify(got[k]) != JSON.stringify(want[k]));
+        check('the reply of heatlog.c reads as /graph.json gave it' + (bad.length ? ': ' + bad.join() : ''), !bad.length);
+        check('the reply of heatlog.c has runs longer than 127 and values not known', want.ago.length > 480);
+    }
+}
+
 console.log(passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);
