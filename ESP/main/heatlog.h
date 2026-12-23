@@ -106,20 +106,14 @@ void heatlog_init(heatlog_t *l, void *buf, uint32_t size, uint32_t block);
 // HEATLOG_INTERVAL seconds.
 void heatlog_add(heatlog_t *l, const heatlog_in_t *in, uint32_t now);
 
-// Samples are numbered from 0 as they are kept. These read by number, so a reader can take the log a part at a time
-// while samples are still added: begin is the oldest sample still held, end the next to be kept.
+// Samples are numbered from 0 as they are kept, so a reader can ask for those it has not got yet while samples are
+// still added (see heatlog_first): begin is the oldest sample still held, end the next to be kept.
 uint32_t heatlog_begin(const heatlog_t *l);
 uint32_t heatlog_end(const heatlog_t *l);
-
-// Copy up to max samples from number seq on. Returns the number copied, 0 if seq is no longer held or not yet kept.
-uint32_t heatlog_read(const heatlog_t *l, uint32_t seq, heatlog_sample_t *out, uint32_t max);
 
 // Estimated heat output (W): the air flow (m3/h) times the temperature rise from intake to out (°C) times the heat
 // capacity of air. NAN if any is not known.
 float heatlog_heatout(float flow, float out, float intake);
-
-// Copy up to max samples, oldest first, the newest if there are more. Returns the number copied.
-uint32_t heatlog_get(const heatlog_t *l, heatlog_sample_t *out, uint32_t max);
 
 // The log as protobuf, the HeatLog message of heatlog.proto, as it was at one moment however long it takes to send:
 // heatlog_reply_start, then heatlog_reply_next while seq is before end, each with the log held, then

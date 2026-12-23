@@ -61,17 +61,6 @@ static uint32_t load(const heatlog_sample_t *s, int f)
                                 : *(const uint8_t *)p;
 }
 
-static void store(heatlog_sample_t *s, int f, uint32_t v)
-{
-    void *p = (char *)s + field[f].off;
-    if (field[f].size == 4)
-        *(uint32_t *)p = v;
-    else if (field[f].size == 2)
-        *(int16_t *)p = (int16_t)v;
-    else
-        *(uint8_t *)p = (uint8_t)v;
-}
-
 static uint32_t put(uint8_t *o, uint32_t z)
 { // z as a varint at o, or only its length if o is NULL
     uint32_t n = 0;
@@ -115,24 +104,6 @@ static uint32_t pack_field(const heatlog_sample_t *s, uint32_t n, int f, uint8_t
         len += 1 + put(o ? o + len + 1 : NULL, run);
     }
     return len;
-}
-
-static void unpack_field(const uint8_t *p, uint32_t n, int f, uint32_t from, uint32_t count, heatlog_sample_t *out)
-{ // Field f of samples from to from + count - 1, of the n packed at p, to out
-    uint32_t prev = 0, i = 0;
-    while (i < n && i < from + count) {
-        uint32_t z = get(&p), run = 1;
-        if (z)
-            prev += ((z >> 1) ^ -(z & 1)) + field[f].step;
-        else
-            run += get(&p);
-        for (; run--; i++) {
-            if (!z)
-                prev += field[f].step;
-            if (i >= from && i < from + count)
-                store(&out[i - from], f, prev);
-        }
-    }
 }
 
 static uint32_t worst(uint32_t block)
@@ -300,38 +271,9 @@ uint32_t heatlog_end(const heatlog_t *l)
     return l->total;
 }
 
-uint32_t heatlog_read(const heatlog_t *l, uint32_t seq, heatlog_sample_t *out, uint32_t max)
-{
-    uint32_t begin = heatlog_begin(l), c = 0;
-    if (seq < begin || seq >= l->total)
-        return 0;
-    while (c < max && seq + c < l->total) {
-        uint32_t at = seq + c - begin, k = at / l->block, from = at % l->block; // Sample from of block k
-        uint32_t n = k < l->blocks ? l->block : l->count;
-        uint32_t take = n - from < max - c ? n - from : max - c;
-        if (k < l->blocks) {
-            const uint8_t *p = l->pack + l->index[(l->first + k) % l->slots].off, *data = p;
-            uint32_t flen[HEATLOG_FIELDS];
-            for (int f = 0; f < HEATLOG_FIELDS; f++)
-                flen[f] = get(&data);
-            for (int f = 0; f < HEATLOG_FIELDS; data += flen[f++])
-                unpack_field(data, n, f, from, take, out + c);
-        } else
-            memcpy(out + c, l->sample + from, take * sizeof(*out));
-        c += take;
-    }
-    return c;
-}
-
 float heatlog_heatout(float flow, float out, float intake)
 { // Air: 1.2 kg/m3 x 1005 J/(kg K), flow per hour
     return flow * (out - intake) * 1.2f * 1005 / 3600;
-}
-
-uint32_t heatlog_get(const heatlog_t *l, heatlog_sample_t *out, uint32_t max)
-{
-    uint32_t c = l->total - heatlog_begin(l); // The newest max, oldest first
-    return heatlog_read(l, l->total - (c < max ? c : max), out, max);
 }
 
 // The log as protobuf (heatlog.proto). A field is a key, its number and wire type, then a varint, or the length of what
