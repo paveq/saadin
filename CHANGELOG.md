@@ -2,6 +2,13 @@
 
 Every user-visible change in Säädin since it was forked from upstream Faikout, newest first. As required by GPL-3.0 §5(a), this is the dated record of how Säädin differs from Faikout. [README.md](README.md#changes-from-faikout) has a summary.
 
+## 2026-12-23
+
+- The heating log is also at `/graph.pb`, as protobuf (`ESP/main/heatlog.proto`). The device sends its packed hours as they are, in one pass over the log, where `/graph.json` goes over it once for each of its 25 columns and writes out every value: far less work for the web server, which answers one request at a time. It is gzipped as `/graph.json` is, takes `span` and `since` as it does, and may start a little before the first sample asked for, at the start of the hour that holds it. The graph page still reads `/graph.json`.
+  - The heat-review skill's `pull.py` takes the log from `/graph.pb` and saves it as before, in the form of `/graph.json`; from older firmware it takes `/graph.json`. It runs with `uv run --script` now, which gets it the `protobuf` package.
+- `/graph.json` stops when the client goes away. It used to go on through the whole log, each part of the reply waiting up to 5 s to be sent, and other pages of the device waited for it.
+- A value that stays as it is in the heating log for more than 128 samples (32 minutes) takes three bytes packed where it took two, so that a packed hour is protobuf as it is. The log holds a few percent less at most.
+
 ## 2026-12-22
 
 - The heating log holds weeks, not 5 days, in the same memory. The newest hour is held as it was, and each hour before it packed: every value as its change from the sample before, and a value that stays as it is in two bytes however long it stays. A sample then takes 6 to 9 bytes in place of 48. Measured on logs of a real device, the 1.4 MB a board with PSRAM gives the log hold about 5 weeks of target control or 3 to 4 weeks of demand control. Nothing is rounded: what the graph page and `/graph.json` get is what was logged.
