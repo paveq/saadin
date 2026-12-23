@@ -1768,13 +1768,17 @@ static void chunked_send(chunked_t *c, const void *data, size_t len, int last)
         in += i;
         len -= i;
         c->zlen += o;
+        if (st < TDEFL_STATUS_OKAY) {
+            c->failed = 1; // The compressor failed: the reply is cut short, not ended as if it were whole
+            break;
+        }
         if (c->zlen == c->size || st != TDEFL_STATUS_OKAY) {
             if (c->zlen && httpd_resp_send_chunk(c->req, c->zbuf, c->zlen) != ESP_OK)
                 c->failed = 1;
             c->zlen = 0;
         }
         if (st != TDEFL_STATUS_OKAY)
-            break; // Done, or it failed and the reply is cut short
+            break; // Done
     }
     if (last && !c->failed) {
         uint32_t tail[2] = {c->crc, c->plain}; // Little endian, as gzip has them
@@ -3824,9 +3828,9 @@ void app_main()
 
     if (webcontrol || websettings) {
         // Web interface
-        httpd_config_t config = revk_httpd_config(20);
+        httpd_config_t config = revk_httpd_config(19);
         if (heap_caps_get_total_size(MALLOC_CAP_SPIRAM))
-            config.stack_size = 12 * 1024; // /graph.pb is gzipped by the ROM's deflate: some 5K of stack
+            config.stack_size = 12 * 1024; // /graph.pb is gzipped by the ROM's deflate: some 6.5K of stack
         ESP_LOGE(TAG, "HTTPD stack %u sockets %u handlers %u", config.stack_size, config.max_open_sockets,
                  config.max_uri_handlers);
         if (!httpd_start(&webserver, &config)) {
