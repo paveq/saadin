@@ -1,6 +1,6 @@
 // Saadin heating graph page (/graph), drawn with d3 from /graph.json, see Manuals/Heating.md
-// Served after d3 in /graph.js (see CMakeLists.txt). The first part works out what to draw. It uses no page and no d3,
-// so it also runs as a host test under node (see test/graph_test.js).
+// Served after d3 and protobuf.js in /graph.js (see CMakeLists.txt). The first part works out what to draw. It uses no
+// page and no d3, so it also runs as a host test under node (see test/graph_test.js).
 var Graph = (function () {
     'use strict';
     var COLS = [

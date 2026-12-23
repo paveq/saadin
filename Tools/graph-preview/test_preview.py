@@ -65,7 +65,8 @@ check("a log without seq is sent whole", preview.part(old, {"since": "5"}, 0)["r
 
 # ---- the server ----
 src = tempfile.mkdtemp()
-for name, text in (("d3.min.js", "var d3={};// no newline at the end"), ("graph.js", "var Graph=1;")):
+for name, text in (("d3.min.js", "var d3={};// no newline at the end"), ("protobuf.min.js", "var protobuf={};"),
+                   ("graph.js", "var Graph=1;")):
     with open(os.path.join(src, name), "w") as f:
         f.write(text)
 logfile = os.path.join(tempfile.mkdtemp(), "graph.json")
@@ -91,7 +92,8 @@ t, cc, body = get("/graph")
 check("page is html", t.startswith("text/html") and "<div id=graph></div>" in body and "/graph.js" in body)
 check("page at / too", "<div id=graph></div>" in get("/")[2])
 t, cc, body = get("/graph.js")
-check("script is d3 then graph.js, a newline after each", body == "var d3={};// no newline at the end\nvar Graph=1;\n")
+check("script is d3, protobuf.js then graph.js, a newline after each",
+      body == "var d3={};// no newline at the end\nvar protobuf={};\nvar Graph=1;\n")
 check("script is read again each time", cc == "no-store")
 with open(os.path.join(src, "graph.js"), "w") as f:
     f.write("var Graph=2;")

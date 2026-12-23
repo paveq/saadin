@@ -4,9 +4,11 @@ set (COMPONENT_EMBED_FILES "favicon.ico" "apple-touch-icon.png")
 register_component ()
 
 # The heating graph page's script: d3 7.9.0 (dist/d3.min.js from the d3 npm package, ISC, see d3.min.js.LICENSE.md),
-# then the page itself, graph.js. Joined in that order and gzipped at build time.
+# protobuf.js 8.8.1 (dist/minimal/protobuf.min.js from the protobufjs npm package, BSD-3-Clause, see
+# protobuf.min.js.LICENSE.md), then the page itself, graph.js. Joined in that order and gzipped at build time.
 set (graphjs "${CMAKE_CURRENT_BINARY_DIR}/graph.js")
-set (graphjs_src "${CMAKE_CURRENT_SOURCE_DIR}/d3.min.js" "${CMAKE_CURRENT_SOURCE_DIR}/graph.js")
+set (graphjs_src "${CMAKE_CURRENT_SOURCE_DIR}/d3.min.js" "${CMAKE_CURRENT_SOURCE_DIR}/protobuf.min.js"
+    "${CMAKE_CURRENT_SOURCE_DIR}/graph.js")
 string (REPLACE ";" "|" graphjs_in "${graphjs_src}")
 add_custom_command (OUTPUT "${graphjs}.gz"
     COMMAND ${CMAKE_COMMAND} "-DOUT=${graphjs}" "-DIN=${graphjs_in}" -P "${CMAKE_CURRENT_SOURCE_DIR}/joinjs.cmake"

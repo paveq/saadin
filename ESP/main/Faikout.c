@@ -1709,7 +1709,7 @@ static esp_err_t web_favicon(httpd_req_t *req)
 }
 
 static esp_err_t web_graphjs(httpd_req_t *req)
-{ // Script of the graph page, d3 and then graph.js, gzipped at build time (see CMakeLists.txt)
+{ // Script of the graph page, d3, protobuf.js and then graph.js, gzipped at build time (see CMakeLists.txt)
     extern const char jstart[] asm("_binary_graph_js_gz_start");
     extern const char jend[] asm("_binary_graph_js_gz_end");
     httpd_resp_set_type(req, "text/javascript");

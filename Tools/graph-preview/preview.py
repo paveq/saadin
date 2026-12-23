@@ -4,8 +4,8 @@
 Usage: python3 -I Tools/graph-preview/preview.py [--log FILE | --pull | --live] [--host saadin.local] [--port 8421]
                                                   [--src DIR] [--fahrenheit]
 
-Then open http://localhost:8421/graph. The page is the device's, with d3.min.js and graph.js read from --src
-(ESP/main of this tree by default) on every load, so an edit to graph.js shows on a reload of the page.
+Then open http://localhost:8421/graph. The page is the device's, with d3.min.js, protobuf.min.js and graph.js read from
+--src (ESP/main of this tree by default) on every load, so an edit to graph.js shows on a reload of the page.
 The log it draws is one of:
   --log FILE  a /graph.json saved earlier
   (none)      the newest graph-YYYY-MM-DDTHHMM.json in graph-logs/
@@ -138,7 +138,7 @@ def server(address, src, log, fahrenheit=False):
                     return self.send("text/html; charset=utf-8", page(fahrenheit))
                 if url.path == "/graph.js":  # Joined as joinjs.cmake joins them, a newline after each
                     body = b""
-                    for name in ("d3.min.js", "graph.js"):
+                    for name in ("d3.min.js", "protobuf.min.js", "graph.js"):
                         with open(os.path.join(src, name), "rb") as f:
                             body += f.read() + b"\n"
                     return self.send("text/javascript", body)
@@ -164,7 +164,7 @@ def main():
     how.add_argument("--live", action="store_true", help="ask the device for its log on each load")
     ap.add_argument("--host", default="saadin.local", help="the device, for --pull and --live")
     ap.add_argument("--src", default=os.path.join(ROOT, "ESP", "main"),
-                    help="where d3.min.js and graph.js are, for a graph.js in another worktree")
+                    help="where d3.min.js, protobuf.min.js and graph.js are, for a graph.js in another worktree")
     ap.add_argument("--port", type=int, default=8421)
     ap.add_argument("--fahrenheit", action="store_true")
     args = ap.parse_args()
