@@ -102,8 +102,8 @@ DEMAND_FANMAP := $(shell sed -n 's/^s[[:space:]]*demand\.fanmap[[:space:]]*\("[^
 main/test/heatctl_test: main/test/heatctl_test.c main/heatctl.c main/heatctl.h main/settings.def
 	gcc -O -o $@ main/test/heatctl_test.c main/heatctl.c -g -Wall -Wextra --std=gnu99 -lm -DDEMAND_TABLE='$(DEMAND_TABLE)' -DFAN_FLOW='$(FAN_FLOW)' -DDEMAND_FANMAP='$(DEMAND_FANMAP)'
 
-main/test/heatlog_test: main/test/heatlog_test.c main/heatlog.c main/heatlog.h main/heatctl.h
-	gcc -O -o $@ main/test/heatlog_test.c main/heatlog.c -g -Wall -Wextra --std=gnu99 -lm
+main/test/heatlog_test: main/test/heatlog_test.c main/heatlog.c main/heatlog.h main/heatctl.c main/heatctl.h
+	gcc -O -o $@ main/test/heatlog_test.c main/heatlog.c main/heatctl.c -g -Wall -Wextra --std=gnu99 -lm
 
 # The heat-review skill's plant runs heatctl.c against a model of the house. It is only built here, not run: it
 # checks the sizes of heatctl_params_t and heatctl_in_t, so a change it has to follow shows with the change

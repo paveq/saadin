@@ -362,3 +362,105 @@ uint32_t heatlog_get(const heatlog_t *l, heatlog_sample_t *out, uint32_t max)
     uint32_t c = l->total - heatlog_begin(l); // The newest max, oldest first
     return heatlog_read(l, l->total - (c < max ? c : max), out, max);
 }
+
+// The log as protobuf (heatlog.proto). A field is a key, its number and wire type, then a varint, or the length of what
+// follows and that. Each of these writes at o, or only gives the length if o is NULL.
+#define AT(o, n) ((o) ? (o) + (n) : NULL)
+
+static uint32_t pb_uint(uint8_t *o, uint32_t num, uint32_t v)
+{
+    uint32_t n = put(o, num << 3);
+    return n + put(AT(o, n), v);
+}
+
+static uint32_t pb_len(uint8_t *o, uint32_t num, uint32_t len)
+{ // The key and length of field num, with len bytes to follow
+    uint32_t n = put(o, num << 3 | 2);
+    return n + put(AT(o, n), len);
+}
+
+static uint32_t pb_text(uint8_t *o, uint32_t num, const char *s)
+{
+    uint32_t len = strlen(s), n = pb_len(o, num, len);
+    if (o)
+        memcpy(o + n, s, len);
+    return n + len;
+}
+
+static uint32_t head(const heatlog_t *l, uint8_t *o, const char *table, uint32_t boot, uint32_t now)
+{
+    uint32_t n = pb_uint(o, 1, 1); // version
+    n += pb_uint(AT(o, n), 2, HEATLOG_INTERVAL);
+    n += pb_text(AT(o, n), 3, table);
+    n += put(AT(o, n), 4 << 3 | 5); // boot, fixed32: 4 bytes, little endian
+    for (int i = 0; i < 4; i++, n++)
+        if (o)
+            o[n] = boot >> (8 * i);
+    n += pb_uint(AT(o, n), 5, heatlog_begin(l));
+    n += pb_uint(AT(o, n), 6, now);
+    for (int i = 0; i <= HEATCTL_NOSENSOR; i++)
+        n += pb_text(AT(o, n), 7, heatctl_state_name(i));
+    for (int i = 0; i <= HEATCTL_SUB_REST; i++)
+        n += pb_text(AT(o, n), 8, heatctl_sub_name(i));
+    return n;
+}
+
+static uint32_t block(const heatlog_t *l, uint32_t k, uint32_t seq, uint32_t n, uint8_t *o)
+{ // Block k of those held as a Block message, its first sample seq, its packed fields as they are
+    // Block k == blocks is the samples not packed yet, packed here
+    const uint8_t *data = k < l->blocks ? l->pack + l->index[(l->first + k) % l->slots].off : NULL;
+    uint32_t flen[HEATLOG_FIELDS], len = pb_uint(o, 1, seq);
+    len += pb_uint(AT(o, len), 2, n);
+    for (int f = 0; f < HEATLOG_FIELDS; f++)
+        flen[f] = data ? get(&data) : pack_field(l->sample, n, f, NULL);
+    for (int f = 0; f < HEATLOG_FIELDS; f++) {
+        len += pb_len(AT(o, len), f + 3, flen[f]);
+        if (o && data)
+            memcpy(o + len, data, flen[f]);
+        else if (o)
+            pack_field(l->sample, n, f, o + len);
+        if (data)
+            data += flen[f];
+        len += flen[f];
+    }
+    return len;
+}
+
+uint32_t heatlog_pb_head(const heatlog_t *l, uint8_t *o, uint32_t max, const char *table, uint32_t boot, uint32_t now)
+{
+    uint32_t len = head(l, NULL, table, boot, now);
+    if (len <= max)
+        head(l, o, table, boot, now);
+    return len;
+}
+
+uint32_t heatlog_pb_block(const heatlog_t *l, uint32_t seq, uint8_t *o, uint32_t max, uint32_t *next)
+{
+    uint32_t begin = heatlog_begin(l);
+    if (seq < begin)
+        seq = begin; // Gone: the oldest held
+    if (seq >= l->total)
+        return 0;
+    uint32_t k = (seq - begin) / l->block, first = begin + k * l->block, n = k < l->blocks ? l->block : l->count;
+    uint32_t msg = block(l, k, first, n, NULL), len = pb_len(NULL, 9, msg) + msg;
+    *next = first + n;
+    if (len <= max)
+        block(l, k, first, n, o + pb_len(o, 9, msg));
+    return len;
+}
+
+uint32_t heatlog_pb_most(const heatlog_t *l)
+{ // A block packed as large as it can be, a key of 2 bytes for each field, seq and n, and its own key and length
+    return worst(l->block) + 2 * HEATLOG_FIELDS + 2 * pb_uint(NULL, 2, ~0u) + pb_len(NULL, 9, ~0u);
+}
+
+uint32_t heatlog_first(const heatlog_t *l, uint32_t span, uint32_t since)
+{ // As /graph.json takes them: the span a whole number of samples back from the end
+    uint32_t begin = heatlog_begin(l), end = l->total;
+    span /= HEATLOG_INTERVAL;
+    if (span < end - begin)
+        begin = end - span;
+    if (since > end)
+        since = end;
+    return since > begin ? since : begin;
+}

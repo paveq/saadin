@@ -1,0 +1,58 @@
+// Saadin heating log as /graph.pb sends it, see Manuals/Heating.md
+// The device writes these bytes itself, from the packed blocks of heatlog.c as they are: no protobuf library on it.
+//
+// Each column of a block is a list of uint32, packed as heatlog.c packs a field:
+// - prev starts at 0 for each block. step is interval for t and 0 for every other column.
+// - An item z that is not 0 is a zigzag change: d = (z >> 1) ^ -(z & 1), then prev = prev + d + step, 32 bits
+//   wrapping, and that is the value of one sample.
+// - An item 0 is followed by one more item r: the next 1 + r samples each go on by step only (the value stays as it
+//   is, or for t goes on by the interval).
+// - Each column so has n samples.
+// - t is a uint32. room to ti are int16 (the low 16 bits, signed), -32768 if not known. state, sub, fanset and quiet
+//   are uint8 (the low 8 bits), 255 if not known for fanset and quiet.
+// - The units are those of heatlog_sample_t in heatlog.h (temperatures in 0.01 °C and so on), as /graph.json has
+//   them. A sample was now - t seconds before the reply.
+syntax = "proto3";
+
+message HeatLog {
+  uint32 version = 1;         // 1
+  uint32 interval = 2;        // Seconds per sample (HEATLOG_INTERVAL)
+  string table = 3;           // Demand table in use, as /graph.json sends it
+  fixed32 boot = 4;           // Random, new each time the device starts: the sample numbers start again
+  uint32 begin = 5;           // Number of the oldest sample the device holds
+  uint32 now = 6;             // Device uptime (s) when the reply was made, the clock of column t
+  repeated string states = 7; // heatctl state names, index = state
+  repeated string subs = 8;   // heatctl sub-state names, index = sub
+  repeated Block block = 9;   // Oldest first; the last may be the newest samples, not yet a full block
+}
+
+message Block {
+  uint32 seq = 1; // Number of its first sample
+  uint32 n = 2;   // Samples in it
+  // A column for each field of heatlog_sample_t, in the order of field[] in heatlog.c
+  repeated uint32 t = 3;
+  repeated uint32 room = 4;
+  repeated uint32 outdoor = 5;
+  repeated uint32 heatw = 6;
+  repeated uint32 power = 7;
+  repeated uint32 smoothed = 8;
+  repeated uint32 liquid = 9;
+  repeated uint32 comp = 10;
+  repeated uint32 fan = 11;
+  repeated uint32 intake = 12;
+  repeated uint32 heatout = 13;
+  repeated uint32 target = 14;
+  repeated uint32 effective = 15;
+  repeated uint32 setpoint = 16;
+  repeated uint32 demand = 17;
+  repeated uint32 integral = 18;
+  repeated uint32 deficit = 19;
+  repeated uint32 heattarget = 20;
+  repeated uint32 scale = 21;
+  repeated uint32 kp = 22;
+  repeated uint32 ti = 23;
+  repeated uint32 state = 24;
+  repeated uint32 sub = 25;
+  repeated uint32 fanset = 26;
+  repeated uint32 quiet = 27;
+}

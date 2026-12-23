@@ -2,6 +2,7 @@
 // Build and run with: make -C ESP test
 
 #include <math.h>
+#include <stdlib.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -526,6 +527,315 @@ static void test_heatout(void)
     CHECK("unknown intake", isnan(heatlog_heatout(518, 33.5, NAN)));
 }
 
+// A reader of the protobuf reply as a client has it, from heatlog.proto alone: each column of a block is the change
+// from the sample before, less the interval for t, and a 0 is followed by how many more samples have none
+#define C(name) {#name, offsetof(heatlog_sample_t, name), sizeof(((heatlog_sample_t *)0)->name)}
+static const struct {
+    const char *name;
+    size_t off, size;
+} column[HEATLOG_FIELDS] = {
+    C(t),      C(room),    C(outdoor), C(heatw),     C(power),    C(smoothed), C(liquid),   C(comp),    C(fan),
+    C(intake), C(heatout), C(target),  C(effective), C(setpoint), C(demand),   C(integral), C(deficit), C(heattarget),
+    C(scale),  C(kp),      C(ti),      C(state),     C(sub),      C(fanset),   C(quiet),
+};
+#undef C
+
+typedef struct {
+    uint32_t version, interval, boot, begin, now, states, subs, blocks, samples;
+    char table[64], state[8][16], sub[8][16];
+    uint32_t seq[64], n[64];  // Of each block
+    heatlog_sample_t s[4096]; // The samples of all the blocks, in order
+    int bad;                  // Not as heatlog.proto has it
+} reply_t;
+
+static uint32_t varint(const uint8_t **p, const uint8_t *end, int *bad)
+{ // A uint32 is the low 32 bits of a varint of up to 10 bytes
+    uint64_t v = 0;
+    for (int s = 0; s < 70 && *p < end; s += 7) {
+        uint8_t c = *(*p)++;
+        v |= (uint64_t)(c & 127) << s;
+        if (c < 128)
+            return v;
+    }
+    *bad = 1;
+    return 0;
+}
+
+static void text(const uint8_t *p, uint32_t len, char *o, size_t size, int *bad)
+{
+    if (len >= size)
+        *bad = 1;
+    else {
+        memcpy(o, p, len);
+        o[len] = 0;
+    }
+}
+
+static void decode_block(const uint8_t *p, const uint8_t *end, reply_t *r)
+{
+    uint32_t seq = 0, n = 0, got[HEATLOG_FIELDS] = {0}, room = sizeof(r->s) / sizeof(*r->s) - r->samples;
+    heatlog_sample_t *s = &r->s[r->samples];
+    while (p < end && !r->bad) {
+        uint32_t key = varint(&p, end, &r->bad), f = (key >> 3) - 3;
+        if (key == (1 << 3))
+            seq = varint(&p, end, &r->bad);
+        else if (key == (2 << 3))
+            n = varint(&p, end, &r->bad);
+        else if ((key & 7) == 2 && f < HEATLOG_FIELDS) {
+            uint32_t len = varint(&p, end, &r->bad), prev = 0, step = f ? 0 : r->interval;
+            const uint8_t *e = p + len;
+            if (len > (uint32_t)(end - p)) {
+                r->bad = 1;
+                break;
+            }
+            while (p < e && !r->bad) {
+                uint32_t z = varint(&p, e, &r->bad), run = 1;
+                if (z)
+                    prev += (z >> 1) ^ -(z & 1);
+                else
+                    run += varint(&p, e, &r->bad);
+                for (; run-- && !r->bad; got[f]++) {
+                    prev += step;
+                    if (got[f] >= room) {
+                        r->bad = 1;
+                        break;
+                    }
+                    void *v = (char *)&s[got[f]] + column[f].off;
+                    if (column[f].size == 4)
+                        *(uint32_t *)v = prev;
+                    else if (column[f].size == 2)
+                        *(int16_t *)v = (int16_t)prev;
+                    else
+                        *(uint8_t *)v = (uint8_t)prev;
+                }
+            }
+        } else
+            r->bad = 1;
+    }
+    for (int f = 0; f < HEATLOG_FIELDS; f++)
+        if (got[f] != n)
+            r->bad = 1;
+    if (!n || r->blocks == sizeof(r->seq) / sizeof(*r->seq))
+        r->bad = 1;
+    if (r->bad)
+        return;
+    r->seq[r->blocks] = seq;
+    r->n[r->blocks++] = n;
+    r->samples += n;
+}
+
+static void decode(const uint8_t *p, uint32_t len, reply_t *r)
+{
+    memset(r, 0, sizeof(*r));
+    const uint8_t *end = p + len;
+    while (p < end && !r->bad) {
+        uint32_t key = varint(&p, end, &r->bad), num = key >> 3, v = 0, l = 0;
+        if ((key & 7) == 0)
+            v = varint(&p, end, &r->bad);
+        else if ((key & 7) == 5 && end - p >= 4) {
+            v = p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; // Little endian
+            p += 4;
+        } else if ((key & 7) == 2 && (l = varint(&p, end, &r->bad)) <= (uint32_t)(end - p))
+            p += l;
+        else {
+            r->bad = 1;
+            break;
+        }
+        if (key == (1 << 3))
+            r->version = v;
+        else if (key == (2 << 3))
+            r->interval = v;
+        else if (key == (3 << 3 | 2))
+            text(p - l, l, r->table, sizeof(r->table), &r->bad);
+        else if (key == (4 << 3 | 5))
+            r->boot = v;
+        else if (key == (5 << 3))
+            r->begin = v;
+        else if (key == (6 << 3))
+            r->now = v;
+        else if (key == (7 << 3 | 2) && r->states < 8)
+            text(p - l, l, r->state[r->states++], sizeof(*r->state), &r->bad);
+        else if (key == (8 << 3 | 2) && r->subs < 8)
+            text(p - l, l, r->sub[r->subs++], sizeof(*r->sub), &r->bad);
+        else if (key == (9 << 3 | 2))
+            decode_block(p - l, p, r);
+        else
+            r->bad = 1;
+        (void)num;
+    }
+}
+
+static uint8_t pb[1 << 20];
+
+static uint32_t whole(const heatlog_t *l, uint32_t seq, uint32_t now, int *big)
+{ // The reply as /graph.pb sends it from sample seq on, at pb: the head, then each block to the end
+    uint32_t len = heatlog_pb_head(l, pb, sizeof(pb), "100:1000", 0xC0FFEE42, now), end = heatlog_end(l);
+    *big = 0;
+    while (seq < end) {
+        uint32_t b = heatlog_pb_block(l, seq, pb + len, sizeof(pb) - len, &seq);
+        if (!b || b > sizeof(pb) - len)
+            break;
+        *big |= b > heatlog_pb_most(l);
+        len += b;
+    }
+    return len;
+}
+
+static uint32_t one(const heatlog_t *l, uint32_t seq, uint32_t *next)
+{ // The head and the block that holds sample seq, at pb. 0 if there is no such block
+    uint32_t len = heatlog_pb_head(l, pb, sizeof(pb), "100:1000", 0xC0FFEE42, 0),
+             b = heatlog_pb_block(l, seq, pb + len, sizeof(pb) - len, next);
+    return b ? len + b : 0;
+}
+
+static void fill(heatlog_t *l, uint32_t *now, uint32_t *x, uint32_t s, heatlog_sample_t *ref)
+{ // Sample s: values that stay as they are for a while, then change all over the scale, now and then not known
+    heatlog_in_t in = in_demand();
+    if (s / 150 % 3 == 2) {
+        float *f[] = {&in.room,     &in.outdoor, &in.heatw,      &in.power,  &in.smoothed,  &in.liquid,   &in.comp,
+                      &in.fan,      &in.intake,  &in.heatout,    &in.target, &in.effective, &in.setpoint, &in.demand,
+                      &in.integral, &in.deficit, &in.heattarget, &in.scale,  &in.kp,        &in.ti};
+        for (unsigned i = 0; i < sizeof(f) / sizeof(*f); i++)
+            *f[i] = rnd(x) % 7 ? big(x, i < 2 ? 100 : 1) : NAN;
+        in.state = rnd(x) % 5;
+        in.sub = rnd(x) % 4;
+        in.fanset = rnd(x) % 3 ? rnd(x) % 7 : HEATLOG_NONE8;
+        in.quiet = rnd(x) % 3 ? rnd(x) % 2 : HEATLOG_NONE8;
+        if (!(rnd(x) % 50))
+            *now += rnd(x) % 100000; // A gap
+    }
+    for (int i = 0; i < I; i++)
+        heatlog_add(l, &in, (*now)++);
+    if (s)
+        heatlog_get(l, &ref[s - 1], 1); // The newest is held as it is: never unpacked here
+}
+
+// The log as protobuf, read back as a client reads it, is the samples as they were kept
+static void test_pb(void)
+{
+    static uint64_t buf[8192];
+    static heatlog_sample_t ref[1000];
+    static reply_t r;
+    heatlog_t l;
+    heatlog_init(&l, buf, sizeof(buf), 8);
+    uint32_t now = 1, x = 20261223;
+    for (uint32_t s = 0; s <= 100; s++)
+        fill(&l, &now, &x, s, ref);
+    CHECK("pb: all held", heatlog_begin(&l) == 0 && heatlog_end(&l) == 100 && l.blocks == 12 && l.count == 4);
+    int big;
+    decode(pb, whole(&l, 0, now, &big), &r);
+    CHECK("pb: a reply as heatlog.proto has it", !r.bad);
+    CHECK("pb: no block larger than the most", !big);
+    CHECK("pb: the head", r.version == 1 && r.interval == HEATLOG_INTERVAL && !strcmp(r.table, "100:1000") &&
+                              r.boot == 0xC0FFEE42 && r.begin == 0 && r.now == now);
+    CHECK("pb: the names of the states", r.states == HEATCTL_NOSENSOR + 1 && !strcmp(r.state[HEATCTL_OFF], "off") &&
+                                             !strcmp(r.state[HEATCTL_COLD], "cold"));
+    CHECK("pb: the names of the sub-states", r.subs == HEATCTL_SUB_REST + 1 && !strcmp(r.sub[HEATCTL_SUB_NONE], "") &&
+                                                 !strcmp(r.sub[HEATCTL_SUB_DEFROST], "defrost"));
+    CHECK("pb: the blocks packed, and the samples not packed yet as a block",
+          r.blocks == 13 && r.seq[0] == 0 && r.seq[12] == 96 && r.n[0] == 8 && r.n[12] == 4);
+    CHECK("pb: all of it as it was kept", r.samples == 100 && !memcmp(r.s, ref, 100 * sizeof(*ref)));
+    // A reply from inside the log starts at the block that holds its first sample
+    uint32_t next = 0, b = one(&l, 21, &next);
+    CHECK("pb: from inside a block, all of that block", b && next == 24);
+    decode(pb, b, &r);
+    CHECK("pb: that block",
+          !r.bad && r.blocks == 1 && r.seq[0] == 16 && r.n[0] == 8 && !memcmp(r.s, ref + 16, 8 * sizeof(*ref)));
+    b = one(&l, 98, &next);
+    decode(pb, b, &r);
+    CHECK("pb: from inside the samples not packed yet, all of them",
+          b && next == 100 && !r.bad && r.seq[0] == 96 && r.n[0] == 4 && !memcmp(r.s, ref + 96, 4 * sizeof(*ref)));
+    CHECK("pb: none not yet kept", heatlog_pb_block(&l, 100, pb, sizeof(pb), &next) == 0);
+    memset(pb, 0x55, 64);
+    CHECK("pb: nothing written if it does not fit",
+          heatlog_pb_block(&l, 0, pb, 10, &next) > 10 && pb[0] == 0x55 && pb[9] == 0x55 &&
+              heatlog_pb_head(&l, pb, 10, "100:1000", 1, 2) > 10 && pb[0] == 0x55);
+    // The first sample asked for
+    CHECK("pb: all", heatlog_first(&l, ~0u, 0) == 0);
+    CHECK("pb: the last span seconds", heatlog_first(&l, 10 * HEATLOG_INTERVAL, 0) == 90);
+    CHECK("pb: a span longer than the log", heatlog_first(&l, 1000 * HEATLOG_INTERVAL, 0) == 0);
+    CHECK("pb: since", heatlog_first(&l, ~0u, 42) == 42 && heatlog_first(&l, 10 * HEATLOG_INTERVAL, 95) == 95 &&
+                           heatlog_first(&l, 10 * HEATLOG_INTERVAL, 42) == 90);
+    CHECK("pb: since after the end", heatlog_first(&l, ~0u, 200) == 100);
+    decode(pb, whole(&l, heatlog_first(&l, 10 * HEATLOG_INTERVAL, 0), now, &big), &r);
+    CHECK("pb: a reply of the last span seconds",
+          !r.bad && r.blocks == 2 && r.seq[0] == 88 && r.samples == 12 && !memcmp(r.s, ref + 88, 12 * sizeof(*ref)));
+    heatlog_init(&l, NULL, 0, 8);
+    decode(pb, whole(&l, 0, now, &big), &r);
+    CHECK("pb: no log, the head alone", !r.bad && r.blocks == 0 && r.version == 1 && r.states);
+}
+
+// A log that has made way for its oldest blocks, with values that stay as they are for more than 128 samples. With
+// HEATLOG_PB_OUT set to a directory, the reply is written there as reply.pb, and as reply.json what /graph.json would
+// give for it, for the test of the Python decoder
+static void test_pb_wrap(void)
+{
+    static uint64_t buf[4096];
+    static heatlog_sample_t ref[3000];
+    static reply_t r;
+    heatlog_t l;
+    heatlog_init(&l, buf, sizeof(buf), 240);
+    uint32_t now = 1, x = 1223, samples = 0;
+    while (samples < sizeof(ref) / sizeof(*ref) && heatlog_begin(&l) < 2 * l.block)
+        fill(&l, &now, &x, samples++, ref);
+    uint32_t begin = heatlog_begin(&l), end = heatlog_end(&l);
+    CHECK("pb wrap: the oldest blocks have gone", begin >= 2 * l.block && l.count);
+    int big;
+    decode(pb, whole(&l, 0, now, &big), &r);
+    CHECK("pb wrap: a reply as heatlog.proto has it", !r.bad && !big);
+    CHECK("pb wrap: from the oldest held", r.begin == begin && r.seq[0] == begin);
+    CHECK("pb wrap: all held as it was kept",
+          r.samples == end - begin && !memcmp(r.s, ref + begin, r.samples * sizeof(*ref)));
+    uint32_t next, b = one(&l, begin - 3, &next);
+    decode(pb, b, &r);
+    CHECK("pb wrap: a block that has gone, the oldest held", b && !r.bad && r.blocks == 1 && r.seq[0] == begin &&
+                                                                 next == begin + l.block &&
+                                                                 !memcmp(r.s, ref + begin, l.block * sizeof(*ref)));
+    // A value that stays as it is for more than 128 samples of a block
+    uint32_t runs = 0;
+    for (uint32_t i = begin + 1, same = 0; i < end; i++) {
+        same = i % l.block && ref[i].outdoor == ref[i - 1].outdoor ? same + 1 : 0;
+        runs += same == 128;
+    }
+    CHECK("pb wrap: runs of more than 128", runs);
+    const char *dir = getenv("HEATLOG_PB_OUT");
+    if (!dir)
+        return;
+    uint32_t len = whole(&l, 0, now, &big);
+    char path[512];
+    snprintf(path, sizeof(path), "%s/reply.pb", dir);
+    FILE *f = fopen(path, "wb");
+    CHECK("pb wrap: reply.pb written", f && fwrite(pb, 1, len, f) == len && !fclose(f));
+    snprintf(path, sizeof(path), "%s/reply.json", dir);
+    f = fopen(path, "w");
+    CHECK("pb wrap: reply.json opened", f);
+    if (!f)
+        return;
+    fprintf(f, "{\"interval\":%d,\"table\":\"100:1000\",\"boot\":%u,\"begin\":%u,\"seq\":%u,\"ago\":[", I, 0xC0FFEE42,
+            begin, begin);
+    for (uint32_t i = begin; i < end; i++)
+        fprintf(f, "%s%u", i > begin ? "," : "", now - ref[i].t);
+    for (int c = 1; c < HEATLOG_FIELDS; c++) {
+        fprintf(f, "],\"%s\":[", column[c].name);
+        for (uint32_t i = begin; i < end; i++) {
+            const void *v = (const char *)&ref[i] + column[c].off;
+            int n = column[c].size == 2 ? *(const int16_t *)v : *(const uint8_t *)v;
+            if (column[c].size == 2 ? n == HEATLOG_NONE : c >= 23 && n == HEATLOG_NONE8) // fanset and quiet
+                fprintf(f, "%snull", i > begin ? "," : "");
+            else
+                fprintf(f, "%s%d", i > begin ? "," : "", n);
+        }
+    }
+    fprintf(f, "],\"states\":[");
+    for (int i = 0; i <= HEATCTL_NOSENSOR; i++)
+        fprintf(f, "%s\"%s\"", i ? "," : "", heatctl_state_name(i));
+    fprintf(f, "],\"subs\":[");
+    for (int i = 0; i <= HEATCTL_SUB_REST; i++)
+        fprintf(f, "%s\"%s\"", i ? "," : "", heatctl_sub_name(i));
+    fprintf(f, "]}\n");
+    CHECK("pb wrap: reply.json written", !fclose(f));
+}
+
 int main(void)
 {
     test_heatout();
@@ -540,6 +850,8 @@ int main(void)
     test_pack();
     test_room();
     test_run();
+    test_pb();
+    test_pb_wrap();
     test_gap_and_clamp();
     printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;

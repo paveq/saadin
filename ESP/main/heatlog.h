@@ -135,3 +135,21 @@ float heatlog_heatout(float flow, float out, float intake);
 
 // Copy up to max samples, oldest first, the newest if there are more. Returns the number copied.
 uint32_t heatlog_get(const heatlog_t *l, heatlog_sample_t *out, uint32_t max);
+
+// The log as protobuf, the HeatLog message of heatlog.proto: heatlog_pb_head, then heatlog_pb_block for each block.
+// Each writes at o and returns how many bytes that takes, and writes nothing if that is more than max.
+
+// The fields of HeatLog before its blocks. begin is heatlog_begin, table the demand table in use, boot tells this run
+// of the device from the one before a restart, now the time (s, as given to heatlog_add) the reply is made.
+uint32_t heatlog_pb_head(const heatlog_t *l, uint8_t *o, uint32_t max, const char *table, uint32_t boot, uint32_t now);
+
+// The block that holds sample seq, as a block field of HeatLog, or the oldest block held if seq is no longer held.
+// The samples not packed yet are packed here, as a block of their own. *next is the number of the sample after it.
+// 0 if seq is not yet kept.
+uint32_t heatlog_pb_block(const heatlog_t *l, uint32_t seq, uint8_t *o, uint32_t max, uint32_t *next);
+
+// The most bytes heatlog_pb_block takes for a block of this log
+uint32_t heatlog_pb_most(const heatlog_t *l);
+
+// The first sample of a reply that asks for the last span seconds (~0 for all) and the samples from number since on
+uint32_t heatlog_first(const heatlog_t *l, uint32_t span, uint32_t since);
