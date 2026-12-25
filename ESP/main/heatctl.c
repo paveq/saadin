@@ -687,9 +687,9 @@ heatctl_out_t heatctl_step(heatctl_t *s, const heatctl_params_t *p, const heatct
         default:
             break;
         }
+        if (s->outdoor_ok)
+            s->cold_start = 0; // Decided, either way. Not on a step that could not act on it: the next that can does
     }
-    if (s->outdoor_ok)
-        s->cold_start = 0;
 
     // Outputs
     float e = target - room;

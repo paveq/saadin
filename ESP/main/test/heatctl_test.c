@@ -439,6 +439,59 @@ static void test_cold(void)
     CHECK("COLD: setpoint clamped to t.min", NEAR(x.out.setpoint, 16));
 }
 
+// Outdoor not known at the start, and its first reading comes while the room reading is missing: it still decides, on
+// the first step that can act on it
+static void start_blind(sim_t *x, float outdoor)
+{
+    start(x);
+    memset(&x->s, 0, sizeof(x->s));
+    x->in.room = x->in.outdoor = NAN;
+    x->out = heatctl_step(&x->s, &x->p, &x->in, x->now);
+    run(x, 10);
+    x->in.outdoor = outdoor;
+    run(x, 60);
+}
+
+static void test_cold_start_room_late(void)
+{
+    sim_t x;
+    start_blind(&x, -20);
+    CHECK("first outdoor, no room yet: DEMAND", x.out.state == HEATCTL_DEMAND);
+    x.in.room = 21;
+    run(&x, 1);
+    CHECK("first outdoor, room later: COLD with the room reading", x.out.state == HEATCTL_COLD);
+    CHECK("first outdoor, room later: reason", strstr(x.out.reason, "first outdoor"));
+
+    // The room reading comes during a defrost: COLD when the defrost is over
+    start_blind(&x, -20);
+    x.in.liquid = -20;
+    run(&x, 60);
+    x.in.room = 21;
+    run(&x, 60);
+    CHECK("first outdoor, room in defrost: no change in it",
+          x.out.state == HEATCTL_DEMAND && x.out.sub == HEATCTL_SUB_DEFROST);
+    x.in.liquid = 26;
+    run(&x, 1);
+    CHECK("first outdoor, room in defrost: COLD after it", x.out.state == HEATCTL_COLD);
+
+    // The room reading comes after auto.stale: DEMAND from NOSENSOR, and COLD on the next step
+    start_blind(&x, -20);
+    x.p.cold_hold = 120 * 60;
+    run(&x, x.p.stale);
+    CHECK("first outdoor, room after auto.stale: NOSENSOR first", x.out.state == HEATCTL_NOSENSOR);
+    x.in.room = 21;
+    run(&x, 2);
+    CHECK("first outdoor, room after auto.stale: COLD", x.out.state == HEATCTL_COLD);
+
+    // Not below cold.enter when the room reading comes: decided, and cold.hold applies from then on
+    start_blind(&x, -14);
+    x.in.room = 21;
+    run(&x, 1);
+    x.in.outdoor = -20;
+    int t = run_until(&x, HEATCTL_COLD, -1, 2 * 3600);
+    CHECK("first outdoor mild, room later: cold.hold applies", t > (int)x.p.cold_hold);
+}
+
 // COLD: the setpoint stays within cold.min…cold.max
 static void test_cold_limits(void)
 {
@@ -2282,6 +2335,7 @@ int main(void)
     test_idle_heat_known();
     test_idle_only_from_lowest();
     test_cold();
+    test_cold_start_room_late();
     test_cold_limits();
     test_cold_house();
     test_cold_pi();

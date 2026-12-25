@@ -2,6 +2,10 @@
 
 Every user-visible change in Säädin since it was forked from upstream Faikout, newest first. As required by GPL-3.0 §5(a), this is the dated record of how Säädin differs from Faikout. [README.md](README.md#changes-from-faikout) has a summary.
 
+## 2026-12-25
+
+- After a start with the outdoor temperature not known yet, target control begins as soon as the first outdoor reading is below `cold.enter` also when the room reading comes later than it, as it may after a power cut: with the room reading, or when the defrost under way then is over. The controller used to stay in demand control for `cold.hold` then.
+
 ## 2026-12-23
 
 - The heating log is at `/graph.pb`, as protobuf (`ESP/main/heatlog.proto`), in place of `/graph.json`. The device sends its packed hours as they are, in one pass over the log, where `/graph.json` went over it once for each of its 25 columns and wrote out every value: far less work for the web server, which answers one request at a time. It is gzipped as `/graph.json` was, takes `span` and `since` as it did, and may start a little before the first sample asked for, at the start of the hour that holds it. It stops when the client goes away, where `/graph.json` went on through the whole log, each part of the reply waiting up to 5 s to be sent, while other pages of the device waited for it.
